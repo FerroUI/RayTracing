@@ -3588,9 +3588,28 @@ impl RayTracingStudio {
             report.triangle_count,
             tag
         )));
+        let mut hw_tags = String::new();
+        if report.blas_compacted {
+            hw_tags.push_str(" · CompactBLAS");
+        }
+        if report.using_vertex_return {
+            hw_tags.push_str(" · VertexReturn");
+        }
+        if report.using_invocation_reorder {
+            hw_tags.push_str(" · SER");
+        }
+        if report.using_indirect_dispatch {
+            hw_tags.push_str(" · IndirectRT");
+        }
+        if report.tlas_update_count > 0 {
+            hw_tags.push_str(&format!(
+                " · BLAS:{} TLAS:{}",
+                report.blas_build_count, report.tlas_update_count
+            ));
+        }
         self.status_adapter_text.set_text(Some(&format!(
-            "{} · {}",
-            report.adapter_name, report.backend_label
+            "{} · {}{}",
+            report.adapter_name, report.backend_label, hw_tags
         )));
         self.caps_text.set_text(Some(&caps));
         self.refresh_status_bar();
