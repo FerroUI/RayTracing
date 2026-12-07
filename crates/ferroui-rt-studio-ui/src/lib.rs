@@ -2,10 +2,13 @@
 //! **FerroRibbon**, **FerroDock**, and **TreeDataGrid**.
 
 pub mod dock_layout;
+pub mod menu_status;
 pub mod outliner;
 pub mod property_grid;
 pub mod ribbon;
 pub mod studio;
+pub mod timeline;
 pub mod viewport;
+pub mod viewport_overlay;
 
 pub use studio::RayTracingStudio;

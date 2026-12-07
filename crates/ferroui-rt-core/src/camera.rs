@@ -270,6 +270,32 @@ impl StudioCameraRig {
             .max(1e-6);
         (cam.origin, [raw[0] / len, raw[1] / len, raw[2] / len])
     }
+
+    /// Project a 3D world-space point into normalized viewport coordinates `(u, v, depth)`
+    /// (`u in [0, 1]` left-to-right, `v in [0, 1]` top-to-bottom), matching [`Self::screen_ray`].
+    /// Returns `None` if the point lies behind the camera plane.
+    pub fn project_world_point(&self, world_pos: [f32; 3], aspect: f32) -> Option<(f32, f32, f32)> {
+        let cam = self.to_camera();
+        let (forward, right, up) = cam.basis();
+        let rel = [
+            world_pos[0] - cam.origin[0],
+            world_pos[1] - cam.origin[1],
+            world_pos[2] - cam.origin[2],
+        ];
+        let depth = rel[0] * forward[0] + rel[1] * forward[1] + rel[2] * forward[2];
+        if depth <= 0.05 {
+            return None;
+        }
+        let rx = rel[0] * right[0] + rel[1] * right[1] + rel[2] * right[2];
+        let ry = rel[0] * up[0] + rel[1] * up[1] + rel[2] * up[2];
+        let tan_half_fov = (cam.fov_y_degrees.clamp(10.0, 140.0).to_radians() * 0.5).tan();
+        let aspect = aspect.max(1e-3);
+        let ndc_x = rx / (depth * aspect * tan_half_fov);
+        let ndc_y = ry / (depth * tan_half_fov);
+        let u = 0.5 * (ndc_x + 1.0);
+        let v = 0.5 * (1.0 - ndc_y);
+        Some((u, v, depth))
+    }
 }
 
 #[cfg(test)]

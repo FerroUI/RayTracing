@@ -127,13 +127,18 @@ pub fn slider_editor_cell(
     (g.upcast::<Control>(), text_block)
 }
 
-/// Build a Studio `TreeDataGrid` property panel with collapsible sections and live inline editors.
-pub fn build_property_tree_grid(
+/// Build a Studio `TreeDataGrid` property panel with collapsible sections and live inline editors,
+/// returning both the `TreeDataGrid` and its `HierarchicalTreeDataGridSource` for programmatic
+/// section expansion/focusing (e.g., Attribute Editor node-history tabs).
+pub fn build_property_tree_grid_with_source(
     col0_title: &str,
     col1_title: &str,
     sections: Vec<Rc<PropertyRow>>,
     expand_all: bool,
-) -> Ref<TreeDataGrid> {
+) -> (
+    Ref<TreeDataGrid>,
+    Rc<HierarchicalTreeDataGridSource<PropertyRow>>,
+) {
     let section_count = sections.len();
     let models = Rc::new(FerroList::from_items(sections)) as Models<PropertyRow>;
 
@@ -149,7 +154,7 @@ pub fn build_property_tree_grid(
             }
             let sum = label(
                 &row.summary,
-                10.5,
+                10.0,
                 FontWeight::SemiBold,
                 if row.children.is_empty() {
                     STUDIO_TEXT_PRIMARY
@@ -169,7 +174,8 @@ pub fn build_property_tree_grid(
             Accessor::member("Attribute", |x: &Rc<PropertyRow>| x.name.clone()),
             |x: &Rc<PropertyRow>| x.children_models(),
             |o| {
-                o.width = GridLength::new(118.0, GridUnitType::Pixel);
+                // Wide enough for indented `Translate X/Y/Z`, `Subdivisions`, `Sun Elevation`, etc. with zero clipping
+                o.width = GridLength::new(136.0, GridUnitType::Pixel);
             },
         )
         .with_template_column(Some(boxed_text(col1_title)), value_template, None, |o| {
@@ -187,11 +193,20 @@ pub fn build_property_tree_grid(
     let grid = TreeDataGrid::new();
     grid.set_background(Some(brush(STUDIO_PANEL_BG)));
     grid.set_foreground(Some(brush(STUDIO_TEXT_BRIGHT)));
-    grid.set_font_size(11.0);
+    grid.set_font_size(10.5);
     grid.set_can_user_resize_columns(true);
     grid.set_can_user_sort_columns(false);
-    grid.set_source(Some(TreeDataGridSourceRef::new(
-        source as Rc<dyn ITreeDataGridSource>,
-    )));
-    grid
+    let dyn_src: Rc<dyn ITreeDataGridSource> = source.clone();
+    grid.set_source(Some(TreeDataGridSourceRef::new(dyn_src)));
+    (grid, source)
+}
+
+/// Build a Studio `TreeDataGrid` property panel with collapsible sections and live inline editors.
+pub fn build_property_tree_grid(
+    col0_title: &str,
+    col1_title: &str,
+    sections: Vec<Rc<PropertyRow>>,
+    expand_all: bool,
+) -> Ref<TreeDataGrid> {
+    build_property_tree_grid_with_source(col0_title, col1_title, sections, expand_all).0
 }
