@@ -1,0 +1,19 @@
+[package]
+name = "ferroui-rt-ui-effects"
+description = "Reusable real-time ray-traced UI effects engine (chromatic-dispersion glass cards/lenses, 3D cursor-lit area shadows, anisotropic chrome/gold controls, emissive GI UI glow) on ProGPU WebGPU/wgpu 31 and CPU"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+bytemuck = { version = "1.24", features = ["derive"] }
+
+[target.'cfg(not(target_os = "emscripten"))'.dependencies]
+pollster = "0.4"
+progpu = { workspace = true, features = ["gpu"] }
+
+[target.'cfg(target_os = "emscripten")'.dependencies]
+js-sys = { workspace = true }
+wasm-bindgen = { workspace = true }

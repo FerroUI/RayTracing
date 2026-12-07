@@ -1,7 +1,7 @@
 name: CI
 
-# Build, tests, the browser site (ProGPU WebGPU + fast wasm brotli loader) and its GitHub Pages
-# deployment, with the shared workflow of FerroUI (FerroUI/docs/apps.md).
+# Build, tests across all reusable crates, the browser site (ProGPU WebGPU + fast wasm brotli
+# loader) and its GitHub Pages deployment via FerroUI's shared app workflow (FerroUI/docs/apps.md).
 
 on:
   push:
@@ -22,7 +22,8 @@ jobs:
   app:
     uses: wieslawsoltes/FerroUI/.github/workflows/app.yml@main
     with:
-      test: -p raytracing-app --lib
+      test: -p ferroui-rt-core -p ferroui-rt-engine -p ferroui-rt-ui-effects -p raytracing-app --lib
+      check: -p ferroui-rt-studio-ui
       browser-package: raytracing-app
       browser-brotli: true
       smoke: true

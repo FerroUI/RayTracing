@@ -2,5 +2,20 @@ fn main() {
     ferroui_build::Build::from_env()
         .type_system(ferroui_build::TypeSystem::Model)
         .theme("FluentTheme")
+        .theme_roots(&[
+            "Window",
+            "Button",
+            "CheckBox",
+            "Slider",
+            "ScrollViewer",
+            "ScrollBar",
+            "RepeatButton",
+            "Thumb",
+            "Track",
+            "TextBlock",
+            "Border",
+            "Image",
+            "ContentPresenter",
+        ])
         .run();
 }
