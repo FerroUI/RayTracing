@@ -1,5 +1,6 @@
 //! Reusable 3D DCC workstation widget helpers built on WinUI 3 controls.
 
+use crate::icons::render_vector_icon;
 use crate::tokens::{
     STUDIO_BORDER_STRONG, STUDIO_BORDER_SUBTLE, STUDIO_BTN_IDLE, STUDIO_HEADER_BG, STUDIO_INPUT_BG,
     STUDIO_PANEL_BG, STUDIO_TEXT_BRIGHT, STUDIO_TEXT_PRIMARY, STUDIO_TEXT_SECONDARY, brush,
@@ -7,7 +8,10 @@ use crate::tokens::{
 use ferroui_base::layout::{HorizontalAlignment, Orientation, VerticalAlignment};
 use ferroui_base::media::{Color, FontWeight, TextWrapping};
 use ferroui_base::{BoxedValue, CornerRadius, Ref, Thickness};
-use ferroui_controls::{Border, Button, Control, Slider, StackPanel, TextBlock};
+use ferroui_controls::primitives::ToggleButton;
+use ferroui_controls::{
+    Border, Button, ComboBox, ComboBoxItem, Control, Slider, StackPanel, TextBlock, ToolTip,
+};
 use std::rc::Rc;
 
 pub fn boxed_text(s: &str) -> BoxedValue {
@@ -61,6 +65,90 @@ pub fn toolbox_button(glyph: &str) -> Ref<Button> {
     btn.set_font_size(12.0);
     btn.set_font_weight(FontWeight::Bold);
     btn
+}
+
+/// Square left Tool Box button with crisp multi-tone vector icon and tooltip.
+pub fn toolbox_icon_button(icon_spec: &str, icon_size: f64, tooltip: &str) -> Ref<Button> {
+    let btn = Button::new();
+    btn.set_width(30.0);
+    btn.set_height(28.0);
+    btn.set_padding(Thickness::uniform(0.0));
+    btn.set_corner_radius(CornerRadius::uniform(2.0));
+    btn.set_background(Some(brush(STUDIO_BTN_IDLE)));
+    btn.set_border_brush(Some(brush(STUDIO_BORDER_STRONG)));
+    btn.set_border_thickness(Thickness::uniform(1.0));
+    btn.set_horizontal_content_alignment(HorizontalAlignment::Center);
+    btn.set_vertical_content_alignment(VerticalAlignment::Center);
+    btn.set_content(Some(Control::boxed(render_vector_icon(
+        icon_spec, icon_size,
+    ))));
+    ToolTip::set_tip(&btn, Some(boxed_text(tooltip)));
+    btn
+}
+
+/// Compact square Status Line / Viewport icon button with vector icon and tooltip.
+pub fn icon_button(icon_spec: &str, icon_size: f64, btn_size: f64, tooltip: &str) -> Ref<Button> {
+    let btn = Button::new();
+    btn.set_width(btn_size);
+    btn.set_height(btn_size);
+    btn.set_padding(Thickness::uniform(0.0));
+    btn.set_corner_radius(CornerRadius::uniform(2.0));
+    btn.set_background(Some(brush(STUDIO_BTN_IDLE)));
+    btn.set_border_brush(Some(brush(STUDIO_BORDER_STRONG)));
+    btn.set_border_thickness(Thickness::uniform(1.0));
+    btn.set_horizontal_content_alignment(HorizontalAlignment::Center);
+    btn.set_vertical_content_alignment(VerticalAlignment::Center);
+    btn.set_content(Some(Control::boxed(render_vector_icon(
+        icon_spec, icon_size,
+    ))));
+    ToolTip::set_tip(&btn, Some(boxed_text(tooltip)));
+    btn
+}
+
+/// Compact built-in WinUI 3 `ToggleButton` with crisp multi-tone vector icon and tooltip.
+pub fn icon_toggle_button(
+    icon_spec: &str,
+    icon_size: f64,
+    btn_size: f64,
+    checked: bool,
+    tooltip: &str,
+) -> Ref<ToggleButton> {
+    let btn = ToggleButton::new();
+    btn.set_width(btn_size);
+    btn.set_height(btn_size);
+    btn.set_padding(Thickness::uniform(0.0));
+    btn.set_corner_radius(CornerRadius::uniform(2.0));
+    btn.set_border_thickness(Thickness::uniform(1.0));
+    btn.set_horizontal_content_alignment(HorizontalAlignment::Center);
+    btn.set_vertical_content_alignment(VerticalAlignment::Center);
+    btn.set_is_checked(Some(checked));
+    btn.set_content(Some(Control::boxed(render_vector_icon(
+        icon_spec, icon_size,
+    ))));
+    ToolTip::set_tip(&btn, Some(boxed_text(tooltip)));
+    btn
+}
+
+/// Compact DCC dark-slate `ComboBox` (`22px` height) populated with `ComboBoxItem`s.
+pub fn studio_combo_box(items: &[&str], selected_index: i32, width: f64) -> Ref<ComboBox> {
+    let cb = ComboBox::new();
+    cb.set_width(width);
+    cb.set_height(22.0);
+    cb.set_font_size(11.0);
+    cb.set_padding(Thickness::new(7.0, 1.0, 6.0, 1.0));
+    cb.set_vertical_alignment(VerticalAlignment::Center);
+    cb.set_background(Some(brush(STUDIO_INPUT_BG)));
+    cb.set_foreground(Some(brush(STUDIO_TEXT_BRIGHT)));
+    cb.set_border_brush(Some(brush(STUDIO_BORDER_STRONG)));
+    cb.set_border_thickness(Thickness::uniform(1.0));
+    for label_text in items {
+        let item = ComboBoxItem::new();
+        item.set_content(Some(boxed_text(label_text)));
+        item.set_font_size(11.0);
+        cb.items().add(Some(Control::boxed(item)));
+    }
+    cb.set_selected_index(selected_index);
+    cb
 }
 
 /// Horizontal strip container with centered items.

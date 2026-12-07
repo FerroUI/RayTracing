@@ -36,6 +36,43 @@ pub enum StudioWorkspacePreset {
     ModelingStandard,
     RenderingLookDev,
     UiRayTracedEffects,
+    ExpertViewport,
+}
+
+impl StudioWorkspacePreset {
+    pub const ALL_DROPDOWN: [Self; 4] = [
+        Self::Classic3D,
+        Self::RenderingLookDev,
+        Self::UiRayTracedEffects,
+        Self::ExpertViewport,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Classic3D | Self::ModelingStandard => "Studio Classic",
+            Self::RenderingLookDev => "Rendering / LookDev",
+            Self::UiRayTracedEffects => "UI RT Effects Lab",
+            Self::ExpertViewport => "Expert Viewport",
+        }
+    }
+
+    pub fn dropdown_index(self) -> i32 {
+        match self {
+            Self::Classic3D | Self::ModelingStandard => 0,
+            Self::RenderingLookDev => 1,
+            Self::UiRayTracedEffects => 2,
+            Self::ExpertViewport => 3,
+        }
+    }
+
+    pub fn from_dropdown_index(idx: i32) -> Self {
+        match idx {
+            1 => Self::RenderingLookDev,
+            2 => Self::UiRayTracedEffects,
+            3 => Self::ExpertViewport,
+            _ => Self::Classic3D,
+        }
+    }
 }
 
 /// Maps FerroDock `Tool` / `Document` models by `IDockable::id()` directly to live FerroUI
@@ -148,10 +185,10 @@ impl StudioDockWorkspace {
         let tool_attr_editor = make_tool(DOCK_ID_ATTRIBUTE_EDITOR, "Attribute Editor");
         let tool_render_settings = make_tool(DOCK_ID_RENDER_SETTINGS, "Render Settings");
 
-        // Left ToolDock: Outliner + Content Browser (22% width)
+        // Left ToolDock: Outliner + Content Browser (21.5% width -> ~265px at 1280px, full DAG names)
         let left_dock = ToolDock::new();
         left_dock.set_id("LeftDock".to_owned());
-        left_dock.set_proportion(0.22);
+        left_dock.set_proportion(0.215);
         left_dock.set_alignment(Alignment::Left);
         left_dock.set_grip_mode(GripMode::Visible);
         left_dock.set_is_collapsable(false);
@@ -160,10 +197,10 @@ impl StudioDockWorkspace {
             vec![Some(tool_outliner.clone()), Some(tool_content.clone())],
         )));
 
-        // Center DocumentDock: 3D Viewport (`persp`) + `UI RT Effects` (52% width)
+        // Center DocumentDock: 3D Viewport (`persp`) + `UI RT Effects` (50.5% width)
         let document_dock = DocumentDock::new();
         document_dock.set_id("ViewportDock".to_owned());
-        document_dock.set_proportion(0.52);
+        document_dock.set_proportion(0.505);
         document_dock.set_is_collapsable(false);
         document_dock.set_can_create_document(false);
         document_dock.set_active_dockable(Some(doc_persp.clone()));
@@ -174,10 +211,10 @@ impl StudioDockWorkspace {
             ]),
         ));
 
-        // Right ToolDock: Channel Box + Attribute Editor + Render Settings (26% width)
+        // Right ToolDock: Channel Box + Attribute Editor + Render Settings (28.0% width -> ~350px)
         let right_dock = ToolDock::new();
         right_dock.set_id("RightDock".to_owned());
-        right_dock.set_proportion(0.26);
+        right_dock.set_proportion(0.28);
         right_dock.set_alignment(Alignment::Right);
         right_dock.set_grip_mode(GripMode::Visible);
         right_dock.set_is_collapsable(false);
@@ -248,6 +285,9 @@ impl StudioDockWorkspace {
     pub fn apply_workspace(&self, preset: StudioWorkspacePreset) {
         match preset {
             StudioWorkspacePreset::Classic3D | StudioWorkspacePreset::ModelingStandard => {
+                self.left_dock.set_proportion(0.215);
+                self.document_dock.set_proportion(0.505);
+                self.right_dock.set_proportion(0.28);
                 self.left_dock
                     .set_active_dockable(Some(self.tool_outliner.clone()));
                 self.document_dock
@@ -256,6 +296,9 @@ impl StudioDockWorkspace {
                     .set_active_dockable(Some(self.tool_channel_box.clone()));
             }
             StudioWorkspacePreset::RenderingLookDev => {
+                self.left_dock.set_proportion(0.215);
+                self.document_dock.set_proportion(0.505);
+                self.right_dock.set_proportion(0.28);
                 self.left_dock
                     .set_active_dockable(Some(self.tool_content.clone()));
                 self.document_dock
@@ -264,12 +307,22 @@ impl StudioDockWorkspace {
                     .set_active_dockable(Some(self.tool_render_settings.clone()));
             }
             StudioWorkspacePreset::UiRayTracedEffects => {
+                self.left_dock.set_proportion(0.215);
+                self.document_dock.set_proportion(0.505);
+                self.right_dock.set_proportion(0.28);
                 self.left_dock
                     .set_active_dockable(Some(self.tool_outliner.clone()));
                 self.document_dock
                     .set_active_dockable(Some(self.doc_uifx.clone()));
                 self.right_dock
                     .set_active_dockable(Some(self.tool_attr_editor.clone()));
+            }
+            StudioWorkspacePreset::ExpertViewport => {
+                self.left_dock.set_proportion(0.14);
+                self.document_dock.set_proportion(0.68);
+                self.right_dock.set_proportion(0.18);
+                self.document_dock
+                    .set_active_dockable(Some(self.doc_persp.clone()));
             }
         }
     }

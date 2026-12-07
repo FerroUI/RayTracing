@@ -6,6 +6,7 @@
 //! - **TreeDataGrid** (`TreeDataGridFluentTheme` with neutral slate gridlines & `#5285A6` selection)
 //! - **FerroRibbon** (`RibbonThemeStyle::Cad` + `#5285A6` steel-blue palette & dark chrome)
 
+pub mod icons;
 pub mod tokens;
 pub mod widgets;
 
@@ -270,6 +271,60 @@ fn apply_winui3_studio_tokens(d: &ResourceDictionary) {
         "CheckBoxCheckBackgroundStrokeUnchecked",
         STUDIO_BORDER_CONTROL,
     );
+
+    // Menu Bar & MenuFlyout dark DCC chrome (compact 24px DCC menu bars)
+    set_f64(d, "MenuBarHeight", 24.0);
+    set_brush(d, "MenuBarBackground", STUDIO_CHROME_BG);
+    set_brush(d, "MenuBarItemForeground", STUDIO_TEXT_PRIMARY);
+    set_brush(d, "MenuBarItemBackgroundPointerOver", STUDIO_ACCENT);
+    set_brush(d, "MenuBarItemBackgroundPressed", STUDIO_ACCENT_DARK);
+    set_brush(d, "MenuBarItemBackgroundSelected", STUDIO_ACCENT);
+    set_thickness(d, "MenuBarItemMargin", Thickness::new(1.0, 1.0, 1.0, 1.0));
+    set_thickness(d, "MenuBarItemPadding", Thickness::new(7.0, 1.0, 7.0, 1.0));
+    set_thickness(
+        d,
+        "MenuBarItemButtonPadding",
+        Thickness::new(7.0, 2.0, 7.0, 2.0),
+    );
+    set_brush(d, "MenuFlyoutPresenterBackground", STUDIO_CHROME_BG);
+    set_brush(d, "MenuFlyoutPresenterBorderBrush", STUDIO_BORDER_STRONG);
+    set_brush(d, "MenuFlyoutItemBackgroundPointerOver", STUDIO_ACCENT);
+    set_brush(d, "MenuFlyoutItemForeground", STUDIO_TEXT_BRIGHT);
+    set_brush(d, "MenuFlyoutItemForegroundPointerOver", STUDIO_TEXT_BRIGHT);
+    set_brush(d, "MenuFlyoutSeparatorBackground", STUDIO_BORDER_STRONG);
+
+    // Compact DCC ComboBox (22px height, recessed #2B2B2B surface)
+    set_f64(d, "ComboBoxMinHeight", 22.0);
+    set_thickness(d, "ComboBoxPadding", Thickness::new(7.0, 2.0, 6.0, 2.0));
+    set_brush(d, "ComboBoxBackground", STUDIO_INPUT_BG);
+    set_brush(d, "ComboBoxBackgroundPointerOver", STUDIO_PANEL_ALT);
+    set_brush(d, "ComboBoxBackgroundPressed", STUDIO_INPUT_ACTIVE_BG);
+    set_brush(d, "ComboBoxBorderBrush", STUDIO_BORDER_STRONG);
+    set_brush(d, "ComboBoxBorderBrushPointerOver", STUDIO_BORDER_CONTROL);
+    set_brush(d, "ComboBoxForeground", STUDIO_TEXT_BRIGHT);
+    set_brush(d, "ComboBoxDropDownBackground", STUDIO_CHROME_BG);
+    set_brush(d, "ComboBoxDropDownBorderBrush", STUDIO_BORDER_STRONG);
+    set_brush(d, "ComboBoxDropDownGlyphForeground", STUDIO_TEXT_PRIMARY);
+
+    // ToggleButton steel-blue checked state
+    set_brush(d, "ToggleButtonBackground", STUDIO_BTN_IDLE);
+    set_brush(d, "ToggleButtonBackgroundPointerOver", STUDIO_BTN_HOVER);
+    set_brush(d, "ToggleButtonBackgroundPressed", STUDIO_BTN_PRESSED);
+    set_brush(d, "ToggleButtonBackgroundChecked", STUDIO_ACCENT);
+    set_brush(
+        d,
+        "ToggleButtonBackgroundCheckedPointerOver",
+        STUDIO_ACCENT_LIGHT,
+    );
+    set_brush(
+        d,
+        "ToggleButtonBackgroundCheckedPressed",
+        STUDIO_ACCENT_DARK,
+    );
+    set_brush(d, "ToggleButtonForeground", STUDIO_TEXT_BRIGHT);
+    set_brush(d, "ToggleButtonForegroundChecked", STUDIO_TEXT_BRIGHT);
+    set_brush(d, "ToggleButtonBorderBrush", STUDIO_BORDER_STRONG);
+    set_brush(d, "ToggleButtonBorderBrushChecked", STUDIO_ACCENT_BRIGHT);
 
     set_corner(d, "ControlCornerRadius", 2.0);
     set_corner(d, "OverlayCornerRadius", 3.0);

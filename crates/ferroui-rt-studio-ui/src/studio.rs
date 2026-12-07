@@ -10,10 +10,15 @@ use crate::dock_layout::{
     DOCK_ID_RENDER_SETTINGS, DOCK_ID_VIEWPORT_3D, DOCK_ID_VIEWPORT_UIFX, StudioDockWorkspace,
     StudioWorkspacePreset,
 };
+use crate::menu_status::StudioHeaderBars;
 use crate::outliner::{OutlinerCallbacks, OutlinerPanel};
-use crate::property_grid::{PropertyRow, build_property_tree_grid, slider_editor_cell};
+use crate::property_grid::{
+    PropertyRow, build_property_tree_grid, build_property_tree_grid_with_source, slider_editor_cell,
+};
 use crate::ribbon::{StudioRibbonBar, StudioRibbonCommand};
+use crate::timeline::{StudioTimelineBar, TimelineCallbacks};
 use crate::viewport::ViewportPresenter;
+use crate::viewport_overlay::StudioViewportChrome;
 use ferroui_base::input::{
     InputElement, Key, KeyEventArgs, KeyModifiers, PointerCaptureLostEventArgs, PointerEventArgs,
     PointerPressedEventArgs, PointerReleasedEventArgs, PointerWheelEventArgs,
@@ -36,17 +41,23 @@ use ferroui_rt_core::{
 };
 use ferroui_rt_engine::{FrameTelemetry, StudioRayTracingEngine, StudioRenderConfig};
 use ferroui_rt_ui_effects::{UiEffectParams, UiRayTracingEffectMode, UiRayTracingEffectsEngine};
+use ferroui_theme_studio::icons::{
+    ICON_DAG_MESH, ICON_FRAME_ALL, ICON_FRAME_SELECTED, ICON_LAYOUT_CLASSIC, ICON_LAYOUT_LOOKDEV,
+    ICON_LAYOUT_SINGLE, ICON_LAYOUT_UIFX, ICON_MOVE, ICON_ROTATE, ICON_SCALE, ICON_SELECT,
+    render_vector_icon,
+};
 use ferroui_theme_studio::tokens::{
     STUDIO_ACCENT, STUDIO_AXIS_X, STUDIO_AXIS_Y, STUDIO_AXIS_Z, STUDIO_BADGE_AMBER,
-    STUDIO_BADGE_PURPLE, STUDIO_BORDER_STRONG, STUDIO_BTN_DISABLED, STUDIO_BTN_IDLE,
-    STUDIO_CHROME_BG, STUDIO_CHROME_DIM, STUDIO_DANGER, STUDIO_HEADER_BG, STUDIO_INPUT_BG,
-    STUDIO_LIVE_GREEN, STUDIO_PANEL_ALT, STUDIO_PANEL_BG, STUDIO_TEXT_BRIGHT, STUDIO_TEXT_MUTED,
-    STUDIO_TEXT_PRIMARY, STUDIO_TEXT_SECONDARY, STUDIO_VIEWPORT_BG, brush,
+    STUDIO_BADGE_PURPLE, STUDIO_BORDER_STRONG, STUDIO_BORDER_SUBTLE, STUDIO_BTN_DISABLED,
+    STUDIO_BTN_IDLE, STUDIO_CHROME_BG, STUDIO_CHROME_DIM, STUDIO_DANGER, STUDIO_HEADER_BG,
+    STUDIO_INPUT_BG, STUDIO_LIVE_GREEN, STUDIO_PANEL_ALT, STUDIO_PANEL_BG, STUDIO_TEXT_BRIGHT,
+    STUDIO_TEXT_MUTED, STUDIO_TEXT_PRIMARY, STUDIO_TEXT_SECONDARY, STUDIO_VIEWPORT_BG, brush,
 };
 use ferroui_theme_studio::widgets::{
-    boxed_text, compact_slider, h_divider, h_strip, label, mono_label, numeric_well, studio_button,
-    studio_frame_layout, toolbox_button, v_divider, wrapped_label,
+    boxed_text, compact_slider, h_divider, h_strip, label, mono_label, studio_button,
+    studio_frame_layout, toolbox_icon_button, wrapped_label,
 };
+use ferroui_treedatagrid_core::{HierarchicalTreeDataGridSource, IndexPath};
 use progpu::ray_tracing::{RayTracingBackendPreference, RayTracingTier, RayTracingToneMapping};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -70,9 +81,37 @@ enum StudioDisplayQuality {
     FullGi7,
 }
 
+impl StudioDisplayQuality {
+    fn hotkey_num(self) -> u8 {
+        match self {
+            Self::Draft4 => 4,
+            Self::Shaded5 => 5,
+            Self::Pbr6 => 6,
+            Self::FullGi7 => 7,
+        }
+    }
+
+    fn from_hotkey(n: u8) -> Self {
+        match n {
+            4 => Self::Draft4,
+            5 => Self::Shaded5,
+            7 => Self::FullGi7,
+            _ => Self::Pbr6,
+        }
+    }
+}
+
 struct StudioState {
     active_tool: TransformTool,
     display_quality: StudioDisplayQuality,
+    active_menu_set: usize,
+    active_workspace: StudioWorkspacePreset,
+    snap_to_grid: bool,
+    show_viewport_hud: bool,
+    show_viewport_gizmo: bool,
+    show_viewport_axes: bool,
+    layer_geom_visible: bool,
+    layer_lights_visible: bool,
     engine: StudioRayTracingEngine,
     config: StudioRenderConfig,
     ui_fx_engine: UiRayTracingEffectsEngine,
@@ -122,29 +161,29 @@ pub struct RayTracingStudio {
     state: Rc<RefCell<StudioState>>,
     presenter_3d: RefCell<ViewportPresenter>,
     presenter_uifx: RefCell<ViewportPresenter>,
+    header_bars: StudioHeaderBars,
     ribbon_bar: StudioRibbonBar,
     dock: Rc<StudioDockWorkspace>,
     outliner: Rc<OutlinerPanel>,
+    viewport_chrome: StudioViewportChrome,
+    timeline: Rc<StudioTimelineBar>,
 
     // Viewports
     viewport_3d_stage: Ref<Border>,
     viewport_3d_image: Ref<Image>,
     viewport_uifx_stage: Ref<Border>,
     viewport_uifx_image: Ref<Image>,
-    vp_hud_top_text: Ref<TextBlock>,
-    vp_hud_cam_text: Ref<TextBlock>,
-    quality_buttons: Vec<(StudioDisplayQuality, Ref<Button>)>,
-    vp_ipr_btn: Ref<Button>,
-    vp_turntable_btn: Ref<Button>,
 
     // Left Studio Tool Box
     toolbox_buttons: Vec<(TransformTool, Ref<Button>)>,
     scene_browser_buttons: Vec<(StudioPresetScene, Ref<Button>)>,
 
-    // Channel Box controls (inside TreeDataGrid)
+    // Channel Box & Display Layers controls
     cb_node_header: Ref<TextBlock>,
     cb_visible_cb: Ref<CheckBox>,
     cb_smooth_cb: Ref<CheckBox>,
+    layer_geom_vis_btn: Ref<Button>,
+    layer_lights_vis_btn: Ref<Button>,
     pos_x_lbl: Ref<TextBlock>,
     pos_x_sl: Ref<Slider>,
     pos_y_lbl: Ref<TextBlock>,
@@ -168,7 +207,10 @@ pub struct RayTracingStudio {
     extrude_lbl: Ref<TextBlock>,
     extrude_sl: Ref<Slider>,
 
-    // Attribute Editor controls (inside TreeDataGrid)
+    // Attribute Editor Node History Tabs & TreeDataGrid controls
+    ae_node_tab_btn: Ref<Button>,
+    ae_section_buttons: Vec<(usize, Ref<Button>)>,
+    ae_grid_source: Rc<HierarchicalTreeDataGridSource<PropertyRow>>,
     mat_kind_buttons: Vec<(MaterialKind, Ref<Button>)>,
     mat_swatch: Ref<Border>,
     mat_r_lbl: Ref<TextBlock>,
@@ -236,10 +278,7 @@ pub struct RayTracingStudio {
     ao_cb: Ref<CheckBox>,
     caps_text: Ref<TextBlock>,
 
-    // Studio Time Slider + Script Command Line + Status Line
-    timeline_slider: Ref<Slider>,
-    timeline_frame_lbl: Ref<TextBlock>,
-    timeline_play_btn: Ref<Button>,
+    // Script Command Line + Help / Status Line
     cmd_input: Ref<TextBox>,
     cmd_result_lbl: Ref<TextBlock>,
     tier_badge: Ref<Border>,
@@ -278,6 +317,14 @@ impl RayTracingStudio {
         let state = Rc::new(RefCell::new(StudioState {
             active_tool: TransformTool::Select,
             display_quality: StudioDisplayQuality::Pbr6,
+            active_menu_set: 0,
+            active_workspace: StudioWorkspacePreset::Classic3D,
+            snap_to_grid: false,
+            show_viewport_hud: true,
+            show_viewport_gizmo: true,
+            show_viewport_axes: true,
+            layer_geom_visible: true,
+            layer_lights_visible: true,
             engine,
             config,
             ui_fx_engine,
@@ -294,11 +341,11 @@ impl RayTracingStudio {
             last_telemetry: None,
         }));
 
-        // Late-bound weak reference cell so Ribbon & Outliner callbacks dispatch straight into `RayTracingStudio`
+        // Late-bound weak reference cell so Menu, Status Line, Ribbon, Viewport & Outliner callbacks dispatch straight into `RayTracingStudio`
         let studio_ref: Rc<RefCell<Weak<RayTracingStudio>>> = Rc::new(RefCell::new(Weak::new()));
 
         // =====================================================================
-        // 1. FERRO RIBBON (Studio Menu Bar + Quick Access Toolbar + 5 Shelf Tabs)
+        // 1. 3-TIER DCC HEADER (Main Menu Bar -> Status Line -> Studio Shelf Ribbon)
         // =====================================================================
         let ribbon_dispatch: Rc<dyn Fn(StudioRibbonCommand)> = {
             let sr = studio_ref.clone();
@@ -308,7 +355,9 @@ impl RayTracingStudio {
                 }
             })
         };
-        let ribbon_bar = StudioRibbonBar::new(ribbon_dispatch);
+        let header_bars = StudioHeaderBars::new(ribbon_dispatch.clone());
+        let ribbon_bar = StudioRibbonBar::new(ribbon_dispatch.clone());
+        let viewport_chrome = StudioViewportChrome::new(ribbon_dispatch.clone());
 
         // =====================================================================
         // 2. OUTLINER (Hierarchical TreeDataGrid) + CONTENT BROWSER
@@ -409,79 +458,22 @@ impl RayTracingStudio {
         // =====================================================================
         // 3. CENTER VIEWPORTS (`persp` 3D Studio Panel + `UI RT Effects` GPU Panel)
         // =====================================================================
-        let vp_bar_grid = Grid::new();
-        vp_bar_grid
-            .column_definitions()
-            .add(ColumnDefinition::with_width(GridLength::star()));
-        vp_bar_grid
-            .column_definitions()
-            .add(ColumnDefinition::with_width(GridLength::auto()));
-
-        let vp_left = h_strip(4.0);
-        let vp_hud_cam_text = label("persp", 11.0, FontWeight::Bold, STUDIO_TEXT_BRIGHT);
-        let vp_cam_badge = Border::new();
-        vp_cam_badge.set_background(Some(brush(STUDIO_ACCENT)));
-        vp_cam_badge.set_corner_radius(CornerRadius::uniform(2.0));
-        vp_cam_badge.set_padding(Thickness::new(6.0, 1.0, 6.0, 1.0));
-        vp_cam_badge.set_child(Some(vp_hud_cam_text.clone().upcast::<Control>()));
-        vp_left.children().add(vp_cam_badge);
-        vp_left.children().add(v_divider(16.0));
-
-        let mut quality_buttons = Vec::new();
-        for (q, title) in [
-            (StudioDisplayQuality::Draft4, "4 Draft"),
-            (StudioDisplayQuality::Shaded5, "5 Shaded"),
-            (StudioDisplayQuality::Pbr6, "6 PBR"),
-            (StudioDisplayQuality::FullGi7, "7 Full GI"),
-        ] {
-            let b = studio_button(title);
-            b.set_padding(Thickness::new(5.0, 2.0, 5.0, 2.0));
-            b.set_font_size(10.5);
-            vp_left.children().add(b.clone());
-            quality_buttons.push((q, b));
-        }
-        vp_left.children().add(v_divider(16.0));
-        let vp_hud_top_text = mono_label(
-            "Alt+LMB Tumble · MMB Track · RMB Dolly",
-            10.5,
-            STUDIO_TEXT_SECONDARY,
-        );
-        vp_left.children().add(vp_hud_top_text.clone());
-        Grid::set_column(&vp_left, 0);
-        vp_bar_grid.children().add(vp_left);
-
-        let vp_right = h_strip(4.0);
-        let vp_ipr_btn = studio_button("IPR: On");
-        vp_ipr_btn.set_padding(Thickness::new(6.0, 2.0, 6.0, 2.0));
-        vp_ipr_btn.set_font_size(10.5);
-        let vp_turntable_btn = studio_button("Turntable");
-        vp_turntable_btn.set_padding(Thickness::new(6.0, 2.0, 6.0, 2.0));
-        vp_turntable_btn.set_font_size(10.5);
-        let vp_reset_cam_btn = studio_button("Reset Cam");
-        vp_reset_cam_btn.set_padding(Thickness::new(6.0, 2.0, 6.0, 2.0));
-        vp_reset_cam_btn.set_font_size(10.5);
-        vp_right.children().add(vp_ipr_btn.clone());
-        vp_right.children().add(vp_turntable_btn.clone());
-        vp_right.children().add(vp_reset_cam_btn.clone());
-        Grid::set_column(&vp_right, 1);
-        vp_bar_grid.children().add(vp_right);
-
-        let vp_panel_bar = Border::new();
-        vp_panel_bar.set_background(Some(brush(STUDIO_CHROME_BG)));
-        vp_panel_bar.set_border_brush(Some(brush(STUDIO_BORDER_STRONG)));
-        vp_panel_bar.set_border_thickness(Thickness::new(0.0, 0.0, 0.0, 1.0));
-        vp_panel_bar.set_padding(Thickness::new(6.0, 3.0, 6.0, 3.0));
-        vp_panel_bar.set_child(Some(vp_bar_grid.upcast::<Control>()));
-
         let viewport_3d_image = Image::new();
         viewport_3d_image.set_stretch(Stretch::Uniform);
         viewport_3d_image.set_horizontal_alignment(HorizontalAlignment::Stretch);
         viewport_3d_image.set_vertical_alignment(VerticalAlignment::Stretch);
 
+        // Layer rendered 3D path-traced Image underneath the hit-test-transparent 3D Canvas overlays
+        let vp_stage_layers = Grid::new();
+        vp_stage_layers.children().add(viewport_3d_image.clone());
+        vp_stage_layers
+            .children()
+            .add(viewport_chrome.overlay_root.clone());
+
         let viewport_3d_stage = Border::new();
         viewport_3d_stage.set_background(Some(brush(STUDIO_VIEWPORT_BG)));
-        viewport_3d_stage.set_padding(Thickness::uniform(2.0));
-        viewport_3d_stage.set_child(Some(viewport_3d_image.clone().upcast::<Control>()));
+        viewport_3d_stage.set_clip_to_bounds(true);
+        viewport_3d_stage.set_child(Some(vp_stage_layers.upcast::<Control>()));
 
         let viewport_3d_pane = Grid::new();
         viewport_3d_pane
@@ -489,10 +481,19 @@ impl RayTracingStudio {
             .add(RowDefinition::with_height(GridLength::auto()));
         viewport_3d_pane
             .row_definitions()
+            .add(RowDefinition::with_height(GridLength::auto()));
+        viewport_3d_pane
+            .row_definitions()
             .add(RowDefinition::with_height(GridLength::star()));
-        Grid::set_row(&vp_panel_bar, 0);
-        Grid::set_row(&viewport_3d_stage, 1);
-        viewport_3d_pane.children().add(vp_panel_bar);
+        Grid::set_row(&viewport_chrome.panel_menu_bar, 0);
+        Grid::set_row(&viewport_chrome.icon_toolbar, 1);
+        Grid::set_row(&viewport_3d_stage, 2);
+        viewport_3d_pane
+            .children()
+            .add(viewport_chrome.panel_menu_bar.clone());
+        viewport_3d_pane
+            .children()
+            .add(viewport_chrome.icon_toolbar.clone());
         viewport_3d_pane.children().add(viewport_3d_stage.clone());
 
         // UI RT Effects Document Pane
@@ -535,13 +536,28 @@ impl RayTracingStudio {
             .add(viewport_uifx_stage.clone());
 
         // =====================================================================
-        // 4. RIGHT DOCK — CHANNEL BOX (TreeDataGrid Property Panel)
+        // 4. RIGHT DOCK — CHANNEL BOX / LAYER EDITOR (TreeDataGrid + Display Layers)
         // =====================================================================
-        let cb_node_header = label("pSphere1", 11.5, FontWeight::Bold, STUDIO_TEXT_BRIGHT);
+        let cb_node_header = label("pSphere1", 11.0, FontWeight::Bold, STUDIO_TEXT_BRIGHT);
+        let cb_title_row = h_strip(5.0);
+        cb_title_row
+            .children()
+            .add(render_vector_icon(ICON_DAG_MESH, 14.0));
+        cb_title_row.children().add(cb_node_header.clone());
+
         let cb_reset_btn = studio_button("Zero");
         let cb_drop_btn = studio_button("Y=0");
         let cb_dup_btn = studio_button("Dup");
         let cb_del_btn = studio_button("Del");
+        for b in [
+            cb_reset_btn.clone(),
+            cb_drop_btn.clone(),
+            cb_dup_btn.clone(),
+            cb_del_btn.clone(),
+        ] {
+            b.set_padding(Thickness::new(5.0, 2.0, 5.0, 2.0));
+            b.set_font_size(10.0);
+        }
         cb_del_btn.set_background(Some(brush(STUDIO_DANGER)));
 
         let cb_top_grid = Grid::new();
@@ -551,54 +567,54 @@ impl RayTracingStudio {
         cb_top_grid
             .column_definitions()
             .add(ColumnDefinition::with_width(GridLength::auto()));
-        Grid::set_column(&cb_node_header, 0);
-        let cb_actions = h_strip(3.0);
+        Grid::set_column(&cb_title_row, 0);
+        let cb_actions = h_strip(2.0);
         cb_actions.children().add(cb_reset_btn.clone());
         cb_actions.children().add(cb_drop_btn.clone());
         cb_actions.children().add(cb_dup_btn.clone());
         cb_actions.children().add(cb_del_btn.clone());
         Grid::set_column(&cb_actions, 1);
-        cb_top_grid.children().add(cb_node_header.clone());
+        cb_top_grid.children().add(cb_title_row);
         cb_top_grid.children().add(cb_actions);
 
         let cb_header_bar = Border::new();
         cb_header_bar.set_background(Some(brush(STUDIO_HEADER_BG)));
         cb_header_bar.set_border_brush(Some(brush(STUDIO_BORDER_STRONG)));
         cb_header_bar.set_border_thickness(Thickness::new(0.0, 0.0, 0.0, 1.0));
-        cb_header_bar.set_padding(Thickness::new(6.0, 4.0, 6.0, 4.0));
+        cb_header_bar.set_padding(Thickness::new(6.0, 3.0, 6.0, 3.0));
         cb_header_bar.set_child(Some(cb_top_grid.upcast::<Control>()));
 
         let pos_x_sl = compact_slider(-6.0, 6.0, 0.0);
-        let (pos_x_cell, pos_x_lbl) = slider_editor_cell(pos_x_sl.clone(), "0.00", 48.0);
+        let (pos_x_cell, pos_x_lbl) = slider_editor_cell(pos_x_sl.clone(), "0.00", 46.0);
         let pos_y_sl = compact_slider(-2.0, 6.0, 1.0);
-        let (pos_y_cell, pos_y_lbl) = slider_editor_cell(pos_y_sl.clone(), "1.00", 48.0);
+        let (pos_y_cell, pos_y_lbl) = slider_editor_cell(pos_y_sl.clone(), "1.00", 46.0);
         let pos_z_sl = compact_slider(-6.0, 6.0, 0.0);
-        let (pos_z_cell, pos_z_lbl) = slider_editor_cell(pos_z_sl.clone(), "0.00", 48.0);
+        let (pos_z_cell, pos_z_lbl) = slider_editor_cell(pos_z_sl.clone(), "0.00", 46.0);
 
         let rot_x_sl = compact_slider(-180.0, 180.0, 0.0);
-        let (rot_x_cell, rot_x_lbl) = slider_editor_cell(rot_x_sl.clone(), "0°", 48.0);
+        let (rot_x_cell, rot_x_lbl) = slider_editor_cell(rot_x_sl.clone(), "0°", 46.0);
         let rot_y_sl = compact_slider(-180.0, 180.0, 0.0);
-        let (rot_y_cell, rot_y_lbl) = slider_editor_cell(rot_y_sl.clone(), "0°", 48.0);
+        let (rot_y_cell, rot_y_lbl) = slider_editor_cell(rot_y_sl.clone(), "0°", 46.0);
         let rot_z_sl = compact_slider(-180.0, 180.0, 0.0);
-        let (rot_z_cell, rot_z_lbl) = slider_editor_cell(rot_z_sl.clone(), "0°", 48.0);
+        let (rot_z_cell, rot_z_lbl) = slider_editor_cell(rot_z_sl.clone(), "0°", 46.0);
 
         let scale_sl = compact_slider(0.2, 3.0, 1.0);
-        let (scale_cell, scale_lbl) = slider_editor_cell(scale_sl.clone(), "1.00", 48.0);
+        let (scale_cell, scale_lbl) = slider_editor_cell(scale_sl.clone(), "1.00", 46.0);
 
         let subdiv_sl = compact_slider(0.0, 2.0, 0.0);
-        let (subdiv_cell, subdiv_lbl) = slider_editor_cell(subdiv_sl.clone(), "0", 48.0);
+        let (subdiv_cell, subdiv_lbl) = slider_editor_cell(subdiv_sl.clone(), "0", 46.0);
         let twist_sl = compact_slider(-180.0, 180.0, 0.0);
-        let (twist_cell, twist_lbl) = slider_editor_cell(twist_sl.clone(), "0°", 48.0);
+        let (twist_cell, twist_lbl) = slider_editor_cell(twist_sl.clone(), "0°", 46.0);
         let taper_sl = compact_slider(-0.8, 0.8, 0.0);
-        let (taper_cell, taper_lbl) = slider_editor_cell(taper_sl.clone(), "0.00", 48.0);
+        let (taper_cell, taper_lbl) = slider_editor_cell(taper_sl.clone(), "0.00", 46.0);
         let extrude_sl = compact_slider(0.3, 3.0, 1.0);
-        let (extrude_cell, extrude_lbl) = slider_editor_cell(extrude_sl.clone(), "1.00", 48.0);
+        let (extrude_cell, extrude_lbl) = slider_editor_cell(extrude_sl.clone(), "1.00", 46.0);
 
         let cb_visible_cb = CheckBox::new();
         cb_visible_cb.set_content(Some(boxed_text("Visible")));
         cb_visible_cb.set_is_checked(Some(true));
         let cb_smooth_cb = CheckBox::new();
-        cb_smooth_cb.set_content(Some(boxed_text("Smooth Normals")));
+        cb_smooth_cb.set_content(Some(boxed_text("Smooth")));
         cb_smooth_cb.set_is_checked(Some(true));
 
         let channel_box_grid = build_property_tree_grid(
@@ -619,17 +635,17 @@ impl RayTracingStudio {
                     ],
                 ),
                 PropertyRow::section(
-                    "INPUTS / MODIFIERS",
+                    "INPUTS",
                     "Poly",
                     vec![
                         PropertyRow::item("Subdivisions", None, subdiv_cell),
                         PropertyRow::item("Twist Angle", None, twist_cell),
-                        PropertyRow::item("Taper Factor", None, taper_cell),
-                        PropertyRow::item("Extrude Height", None, extrude_cell),
+                        PropertyRow::item("Taper", None, taper_cell),
+                        PropertyRow::item("Extrude Y", None, extrude_cell),
                     ],
                 ),
                 PropertyRow::section(
-                    "DISPLAY",
+                    "SHAPES",
                     "DAG",
                     vec![
                         PropertyRow::item("Visibility", None, cb_visible_cb.clone().upcast()),
@@ -640,6 +656,91 @@ impl RayTracingStudio {
             true,
         );
 
+        // Classic 3D DCC Display Layers mini-panel at bottom of Channel Box
+        let make_layer_row =
+            |name: &str, swatch_color: Color, is_on: bool| -> (Ref<Border>, Ref<Button>) {
+                let row = Grid::new();
+                row.column_definitions()
+                    .add(ColumnDefinition::with_width(GridLength::auto()));
+                row.column_definitions()
+                    .add(ColumnDefinition::with_width(GridLength::auto()));
+                row.column_definitions()
+                    .add(ColumnDefinition::with_width(GridLength::auto()));
+                row.column_definitions()
+                    .add(ColumnDefinition::with_width(GridLength::star()));
+
+                let v_btn = studio_button("V");
+                v_btn.set_width(20.0);
+                v_btn.set_height(18.0);
+                v_btn.set_padding(Thickness::uniform(0.0));
+                v_btn.set_font_size(9.5);
+                v_btn.set_font_weight(FontWeight::Bold);
+                v_btn.set_background(Some(brush(if is_on {
+                    STUDIO_LIVE_GREEN
+                } else {
+                    STUDIO_BTN_IDLE
+                })));
+
+                let r_badge = Border::new();
+                r_badge.set_width(18.0);
+                r_badge.set_height(18.0);
+                r_badge.set_margin(Thickness::new(2.0, 0.0, 4.0, 0.0));
+                r_badge.set_background(Some(brush(STUDIO_INPUT_BG)));
+                r_badge.set_border_brush(Some(brush(STUDIO_BORDER_STRONG)));
+                r_badge.set_border_thickness(Thickness::uniform(1.0));
+                r_badge.set_corner_radius(CornerRadius::uniform(2.0));
+                let r_txt = label("P", 9.0, FontWeight::Normal, STUDIO_TEXT_SECONDARY);
+                r_txt.set_horizontal_alignment(HorizontalAlignment::Center);
+                r_badge.set_child(Some(r_txt.upcast::<Control>()));
+
+                let swatch = Border::new();
+                swatch.set_width(10.0);
+                swatch.set_height(10.0);
+                swatch.set_margin(Thickness::new(0.0, 0.0, 6.0, 0.0));
+                swatch.set_background(Some(brush(swatch_color)));
+                swatch.set_border_brush(Some(brush(STUDIO_BORDER_STRONG)));
+                swatch.set_border_thickness(Thickness::uniform(1.0));
+                swatch.set_corner_radius(CornerRadius::uniform(1.0));
+                swatch.set_vertical_alignment(VerticalAlignment::Center);
+
+                let name_lbl = label(name, 10.5, FontWeight::Normal, STUDIO_TEXT_PRIMARY);
+                Grid::set_column(&v_btn, 0);
+                Grid::set_column(&r_badge, 1);
+                Grid::set_column(&swatch, 2);
+                Grid::set_column(&name_lbl, 3);
+                row.children().add(v_btn.clone());
+                row.children().add(r_badge);
+                row.children().add(swatch);
+                row.children().add(name_lbl);
+
+                let b = Border::new();
+                b.set_padding(Thickness::new(5.0, 2.0, 5.0, 2.0));
+                b.set_border_brush(Some(brush(STUDIO_BORDER_SUBTLE)));
+                b.set_border_thickness(Thickness::new(0.0, 0.0, 0.0, 1.0));
+                b.set_background(Some(brush(STUDIO_PANEL_BG)));
+                b.set_child(Some(row.upcast::<Control>()));
+                (b, v_btn)
+            };
+
+        let layers_header = Border::new();
+        layers_header.set_background(Some(brush(STUDIO_HEADER_BG)));
+        layers_header.set_border_brush(Some(brush(STUDIO_BORDER_STRONG)));
+        layers_header.set_border_thickness(Thickness::new(0.0, 1.0, 0.0, 1.0));
+        layers_header.set_padding(Thickness::new(6.0, 3.0, 6.0, 3.0));
+        layers_header.set_child(Some(
+            label("DISPLAY LAYERS", 10.0, FontWeight::Bold, STUDIO_TEXT_BRIGHT).upcast::<Control>(),
+        ));
+
+        let (layer_geom_row, layer_geom_vis_btn) =
+            make_layer_row("geometry_Lyr", Color::from_rgb(0x52, 0x85, 0xA6), true);
+        let (layer_lights_row, layer_lights_vis_btn) =
+            make_layer_row("lighting_Lyr", Color::from_rgb(0xE6, 0xB8, 0x4C), true);
+
+        let layers_stack = StackPanel::new();
+        layers_stack.children().add(layers_header);
+        layers_stack.children().add(layer_geom_row);
+        layers_stack.children().add(layer_lights_row);
+
         let channel_box_pane = Grid::new();
         channel_box_pane
             .row_definitions()
@@ -647,10 +748,15 @@ impl RayTracingStudio {
         channel_box_pane
             .row_definitions()
             .add(RowDefinition::with_height(GridLength::star()));
+        channel_box_pane
+            .row_definitions()
+            .add(RowDefinition::with_height(GridLength::auto()));
         Grid::set_row(&cb_header_bar, 0);
         Grid::set_row(&channel_box_grid, 1);
+        Grid::set_row(&layers_stack, 2);
         channel_box_pane.children().add(cb_header_bar);
         channel_box_pane.children().add(channel_box_grid);
+        channel_box_pane.children().add(layers_stack);
 
         // =====================================================================
         // 5. RIGHT DOCK — ATTRIBUTE EDITOR (TreeDataGrid Property Panel)
@@ -788,7 +894,7 @@ impl RayTracingStudio {
             44.0,
         );
 
-        let attribute_editor_grid = build_property_tree_grid(
+        let (attribute_editor_grid, ae_grid_source) = build_property_tree_grid_with_source(
             "Attribute",
             "Control",
             vec![
@@ -817,8 +923,8 @@ impl RayTracingStudio {
                         PropertyRow::item("Sun Intensity", None, sun_int_cell),
                         PropertyRow::item("Sun Softness", None, sun_rad_cell),
                         PropertyRow::item("Sky Ambient", None, amb_int_cell),
-                        PropertyRow::item("Key Light Int", None, pt_int_cell),
-                        PropertyRow::item("Key Light Y", None, pt_y_cell),
+                        PropertyRow::item("Key Light", None, pt_int_cell),
+                        PropertyRow::item("Key Height Y", None, pt_y_cell),
                     ],
                 ),
                 PropertyRow::section(
@@ -840,6 +946,46 @@ impl RayTracingStudio {
             ],
             true,
         );
+
+        // Classic Attribute Editor Node-History Tab Strip (`[ NodeName ] [ StandardSurface ] [ StudioSky ] [ UI RT ]`)
+        let ae_tab_strip = h_strip(2.0);
+        let ae_node_tab_btn = studio_button("pSphere1");
+        ae_node_tab_btn.set_padding(Thickness::new(6.0, 2.0, 6.0, 2.0));
+        ae_node_tab_btn.set_font_size(10.0);
+        ae_node_tab_btn.set_background(Some(brush(STUDIO_ACCENT)));
+        ae_tab_strip.children().add(ae_node_tab_btn.clone());
+
+        let mut ae_section_buttons = Vec::new();
+        for (sec_idx, title) in [
+            (0usize, "StandardSurface"),
+            (1usize, "StudioSky"),
+            (2usize, "UI RT"),
+        ] {
+            let b = studio_button(title);
+            b.set_padding(Thickness::new(5.0, 2.0, 5.0, 2.0));
+            b.set_font_size(10.0);
+            ae_tab_strip.children().add(b.clone());
+            ae_section_buttons.push((sec_idx, b));
+        }
+
+        let ae_tabs_bar = Border::new();
+        ae_tabs_bar.set_background(Some(brush(STUDIO_CHROME_DIM)));
+        ae_tabs_bar.set_border_brush(Some(brush(STUDIO_BORDER_STRONG)));
+        ae_tabs_bar.set_border_thickness(Thickness::new(0.0, 0.0, 0.0, 1.0));
+        ae_tabs_bar.set_padding(Thickness::new(4.0, 3.0, 4.0, 3.0));
+        ae_tabs_bar.set_child(Some(ae_tab_strip.upcast::<Control>()));
+
+        let attribute_editor_pane = Grid::new();
+        attribute_editor_pane
+            .row_definitions()
+            .add(RowDefinition::with_height(GridLength::auto()));
+        attribute_editor_pane
+            .row_definitions()
+            .add(RowDefinition::with_height(GridLength::star()));
+        Grid::set_row(&ae_tabs_bar, 0);
+        Grid::set_row(&attribute_editor_grid, 1);
+        attribute_editor_pane.children().add(ae_tabs_bar);
+        attribute_editor_pane.children().add(attribute_editor_grid);
 
         // =====================================================================
         // 6. RIGHT DOCK — RENDER SETTINGS (TreeDataGrid Property Panel)
@@ -1013,7 +1159,7 @@ impl RayTracingStudio {
         dock_views.insert(DOCK_ID_CHANNEL_BOX.to_owned(), channel_box_pane.upcast());
         dock_views.insert(
             DOCK_ID_ATTRIBUTE_EDITOR.to_owned(),
-            attribute_editor_grid.upcast(),
+            attribute_editor_pane.upcast(),
         );
         dock_views.insert(
             DOCK_ID_RENDER_SETTINGS.to_owned(),
@@ -1022,39 +1168,41 @@ impl RayTracingStudio {
         let dock = StudioDockWorkspace::new(dock_views);
 
         // =====================================================================
-        // 8. LEFT TOOL BOX (36px vertical rail: Q/W/E/R + Layout Switchers)
+        // 8. LEFT TOOL BOX (38px vertical rail: Vector Q/W/E/R + Quick Layouts + Frame)
         // =====================================================================
         let toolbox_stack = StackPanel::new();
         toolbox_stack.set_spacing(4.0);
         toolbox_stack.set_horizontal_alignment(HorizontalAlignment::Center);
 
         let mut toolbox_buttons = Vec::new();
-        for (tool, glyph) in [
-            (TransformTool::Select, "Q"),
-            (TransformTool::Translate, "W"),
-            (TransformTool::Rotate, "E"),
-            (TransformTool::Scale, "R"),
+        for (tool, icon_spec, tip) in [
+            (TransformTool::Select, ICON_SELECT, "Select Tool (Q)"),
+            (TransformTool::Translate, ICON_MOVE, "Move Tool (W)"),
+            (TransformTool::Rotate, ICON_ROTATE, "Rotate Tool (E)"),
+            (TransformTool::Scale, ICON_SCALE, "Scale Tool (R)"),
         ] {
-            let b = toolbox_button(glyph);
+            let b = toolbox_icon_button(icon_spec, 17.0, tip);
             toolbox_stack.children().add(b.clone());
             toolbox_buttons.push((tool, b));
         }
         toolbox_stack.children().add(h_divider());
 
-        let tb_ws_classic = toolbox_button("3D");
-        let tb_ws_render = toolbox_button("RT");
-        let tb_ws_uifx = toolbox_button("FX");
-        let tb_frame_btn = toolbox_button("F");
-        let tb_fit_btn = toolbox_button("A");
-        for b in [
-            tb_ws_classic.clone(),
-            tb_ws_render.clone(),
-            tb_ws_uifx.clone(),
-            tb_frame_btn.clone(),
-            tb_fit_btn.clone(),
-        ] {
-            toolbox_stack.children().add(b);
-        }
+        let tb_ws_classic =
+            toolbox_icon_button(ICON_LAYOUT_CLASSIC, 17.0, "Layout: Studio Classic 3D");
+        let tb_ws_render =
+            toolbox_icon_button(ICON_LAYOUT_LOOKDEV, 17.0, "Layout: Rendering / LookDev");
+        let tb_ws_uifx = toolbox_icon_button(ICON_LAYOUT_UIFX, 17.0, "Layout: UI RT Effects Lab");
+        let tb_ws_expert = toolbox_icon_button(ICON_LAYOUT_SINGLE, 17.0, "Layout: Expert Viewport");
+        toolbox_stack.children().add(tb_ws_classic.clone());
+        toolbox_stack.children().add(tb_ws_render.clone());
+        toolbox_stack.children().add(tb_ws_uifx.clone());
+        toolbox_stack.children().add(tb_ws_expert.clone());
+        toolbox_stack.children().add(h_divider());
+
+        let tb_frame_btn = toolbox_icon_button(ICON_FRAME_SELECTED, 16.0, "Frame Selected (F)");
+        let tb_fit_btn = toolbox_icon_button(ICON_FRAME_ALL, 16.0, "Frame All (A)");
+        toolbox_stack.children().add(tb_frame_btn.clone());
+        toolbox_stack.children().add(tb_fit_btn.clone());
 
         let left_toolbox = Border::new();
         left_toolbox.set_width(38.0);
@@ -1077,66 +1225,65 @@ impl RayTracingStudio {
         workspace_grid.children().add(dock.dock_control.clone());
 
         // =====================================================================
-        // 9. BOTTOM TIME SLIDER + SCRIPT COMMAND LINE + HELP / STATUS LINE
+        // 9. BOTTOM TIME SLIDER + RANGE SLIDER + SCRIPT COMMAND LINE + HELP / STATUS LINE
         // =====================================================================
-        let time_grid = Grid::new();
-        time_grid
-            .column_definitions()
-            .add(ColumnDefinition::with_width(GridLength::auto()));
-        time_grid
-            .column_definitions()
-            .add(ColumnDefinition::with_width(GridLength::star()));
-        time_grid
-            .column_definitions()
-            .add(ColumnDefinition::with_width(GridLength::auto()));
-
-        let time_left = h_strip(4.0);
-        let (frame_well, timeline_frame_lbl) = numeric_well("1.00", 48.0);
-        time_left.children().add(label(
-            "Frame",
-            10.5,
-            FontWeight::SemiBold,
-            STUDIO_TEXT_SECONDARY,
-        ));
-        time_left.children().add(frame_well);
-        time_left
-            .children()
-            .add(mono_label("1..120", 10.0, STUDIO_TEXT_MUTED));
-        Grid::set_column(&time_left, 0);
-        time_grid.children().add(time_left);
-
-        let timeline_slider = compact_slider(1.0, 120.0, 1.0);
-        timeline_slider.set_margin(Thickness::new(8.0, 0.0, 8.0, 0.0));
-        Grid::set_column(&timeline_slider, 1);
-        time_grid.children().add(timeline_slider.clone());
-
-        let time_right = h_strip(3.0);
-        let timeline_rewind_btn = studio_button("|◀");
-        let timeline_prev_btn = studio_button("◀");
-        let timeline_play_btn = studio_button("▶ Play");
-        let timeline_next_btn = studio_button("▶|");
-        for b in [
-            timeline_rewind_btn.clone(),
-            timeline_prev_btn.clone(),
-            timeline_play_btn.clone(),
-            timeline_next_btn.clone(),
-        ] {
-            b.set_padding(Thickness::new(6.0, 2.0, 6.0, 2.0));
-            b.set_font_size(10.5);
-            time_right.children().add(b);
-        }
-        time_right
-            .children()
-            .add(mono_label("24 fps", 10.5, STUDIO_TEXT_SECONDARY));
-        Grid::set_column(&time_right, 2);
-        time_grid.children().add(time_right);
-
-        let time_slider_bar = Border::new();
-        time_slider_bar.set_background(Some(brush(STUDIO_CHROME_BG)));
-        time_slider_bar.set_border_brush(Some(brush(STUDIO_BORDER_STRONG)));
-        time_slider_bar.set_border_thickness(Thickness::new(0.0, 1.0, 0.0, 1.0));
-        time_slider_bar.set_padding(Thickness::new(8.0, 3.0, 8.0, 3.0));
-        time_slider_bar.set_child(Some(time_grid.upcast::<Control>()));
+        let timeline = StudioTimelineBar::new(TimelineCallbacks {
+            on_scrub_frame: {
+                let sr = studio_ref.clone();
+                Rc::new(move |frame| {
+                    if let Some(studio) = sr.borrow().upgrade() {
+                        studio.scrub_timeline_to(frame);
+                    }
+                })
+            },
+            on_toggle_play: {
+                let sr = studio_ref.clone();
+                Rc::new(move || {
+                    if let Some(studio) = sr.borrow().upgrade() {
+                        studio.handle_ribbon_command(StudioRibbonCommand::ToggleRealtimePlay);
+                    }
+                })
+            },
+            on_step: {
+                let sr = studio_ref.clone();
+                Rc::new(move |delta| {
+                    if let Some(studio) = sr.borrow().upgrade() {
+                        let cur = studio
+                            .state
+                            .try_borrow()
+                            .map(|st| st.timeline_frame)
+                            .unwrap_or(1.0);
+                        studio.scrub_timeline_to((cur + delta).clamp(1.0, 120.0));
+                    }
+                })
+            },
+            on_jump_start: {
+                let sr = studio_ref.clone();
+                Rc::new(move || {
+                    if let Some(studio) = sr.borrow().upgrade() {
+                        studio.scrub_timeline_to(1.0);
+                    }
+                })
+            },
+            on_jump_end: {
+                let sr = studio_ref.clone();
+                Rc::new(move || {
+                    if let Some(studio) = sr.borrow().upgrade() {
+                        studio.scrub_timeline_to(120.0);
+                    }
+                })
+            },
+            on_set_key: {
+                let sr = studio_ref.clone();
+                Rc::new(move |frame| {
+                    if let Some(studio) = sr.borrow().upgrade() {
+                        studio.cmd_result_lbl.set_text(Some(&format!(
+                            "// Result: setKeyframe -t {frame} (active transform)"
+                        )));
+                    }
+                })
+            },
+        });
 
         // Script Command Line
         let cmd_grid = Grid::new();
@@ -1264,10 +1411,19 @@ impl RayTracingStudio {
         status_bar.set_child(Some(status_grid.upcast::<Control>()));
 
         // =====================================================================
-        // ROOT SHELL GRID (Ribbon -> [Tool Box | FerroDock] -> Time -> CMD -> Status)
+        // ROOT SHELL GRID:
+        //   0: Main Menu Bar
+        //   1: Status Line
+        //   2: Studio Shelf Ribbon
+        //   3: [Left Tool Box | FerroDock Workspace]
+        //   4: Time Slider + Range Slider
+        //   5: Script Command Line
+        //   6: Help & Telemetry Status Bar
         // =====================================================================
         let root_grid = Grid::new();
         for h in [
+            GridLength::auto(),
+            GridLength::auto(),
             GridLength::auto(),
             GridLength::star(),
             GridLength::auto(),
@@ -1285,14 +1441,20 @@ impl RayTracingStudio {
         ribbon_host.set_border_thickness(Thickness::new(0.0, 0.0, 0.0, 1.0));
         ribbon_host.set_child(Some(ribbon_bar.ribbon.clone().upcast::<Control>()));
 
-        Grid::set_row(&ribbon_host, 0);
-        Grid::set_row(&workspace_grid, 1);
-        Grid::set_row(&time_slider_bar, 2);
-        Grid::set_row(&cmd_bar, 3);
-        Grid::set_row(&status_bar, 4);
+        Grid::set_row(&header_bars.menu_bar_host, 0);
+        Grid::set_row(&header_bars.status_line_host, 1);
+        Grid::set_row(&ribbon_host, 2);
+        Grid::set_row(&workspace_grid, 3);
+        Grid::set_row(&timeline.root, 4);
+        Grid::set_row(&cmd_bar, 5);
+        Grid::set_row(&status_bar, 6);
+        root_grid.children().add(header_bars.menu_bar_host.clone());
+        root_grid
+            .children()
+            .add(header_bars.status_line_host.clone());
         root_grid.children().add(ribbon_host);
         root_grid.children().add(workspace_grid);
-        root_grid.children().add(time_slider_bar);
+        root_grid.children().add(timeline.root.clone());
         root_grid.children().add(cmd_bar);
         root_grid.children().add(status_bar);
 
@@ -1305,23 +1467,23 @@ impl RayTracingStudio {
             state,
             presenter_3d: RefCell::new(ViewportPresenter::new()),
             presenter_uifx: RefCell::new(ViewportPresenter::new()),
+            header_bars,
             ribbon_bar,
             dock,
             outliner,
+            viewport_chrome,
+            timeline,
             viewport_3d_stage,
             viewport_3d_image,
             viewport_uifx_stage,
             viewport_uifx_image,
-            vp_hud_top_text,
-            vp_hud_cam_text,
-            quality_buttons,
-            vp_ipr_btn,
-            vp_turntable_btn,
             toolbox_buttons,
             scene_browser_buttons,
             cb_node_header,
             cb_visible_cb,
             cb_smooth_cb,
+            layer_geom_vis_btn,
+            layer_lights_vis_btn,
             pos_x_lbl,
             pos_x_sl,
             pos_y_lbl,
@@ -1344,6 +1506,9 @@ impl RayTracingStudio {
             taper_sl,
             extrude_lbl,
             extrude_sl,
+            ae_node_tab_btn,
+            ae_section_buttons,
+            ae_grid_source,
             mat_kind_buttons,
             mat_swatch,
             mat_r_lbl,
@@ -1406,9 +1571,6 @@ impl RayTracingStudio {
             reflections_cb,
             ao_cb,
             caps_text,
-            timeline_slider,
-            timeline_frame_lbl,
-            timeline_play_btn,
             cmd_input,
             cmd_result_lbl,
             tier_badge,
@@ -1425,9 +1587,8 @@ impl RayTracingStudio {
         *studio_ref.borrow_mut() = Rc::downgrade(&studio);
 
         // Wire all interactive widgets, Studio Tool Box, Viewport pointer/keyboard handlers,
-        // Time Slider, Script Command Line, and TreeDataGrid property editors.
+        // Display Layers, Attribute Editor Tabs, Script Command Line, and TreeDataGrid property editors.
         studio.wire_all_controls(
-            vp_reset_cam_btn,
             cb_reset_btn,
             cb_drop_btn,
             cb_dup_btn,
@@ -1437,11 +1598,9 @@ impl RayTracingStudio {
             tb_ws_classic,
             tb_ws_render,
             tb_ws_uifx,
+            tb_ws_expert,
             tb_frame_btn,
             tb_fit_btn,
-            timeline_rewind_btn,
-            timeline_prev_btn,
-            timeline_next_btn,
             cmd_run_btn,
             uifx_ior_sl,
             uifx_disp_sl,
@@ -1678,6 +1837,9 @@ impl RayTracingStudio {
                 self.refresh_chrome_states();
                 self.render_one_step(false);
             }
+            StudioRibbonCommand::SetDisplayQuality(q) => {
+                self.apply_display_quality(StudioDisplayQuality::from_hotkey(q));
+            }
             StudioRibbonCommand::ToggleFastIpr => {
                 {
                     let mut st = self.state.borrow_mut();
@@ -1709,6 +1871,74 @@ impl RayTracingStudio {
                 }
                 self.refresh_chrome_states();
             }
+            StudioRibbonCommand::ToggleShadows => {
+                {
+                    let mut st = self.state.borrow_mut();
+                    st.config.enable_shadows = !st.config.enable_shadows;
+                    st.engine.reset_accumulation();
+                }
+                self.sync_inspector_from_document();
+                self.refresh_chrome_states();
+                self.render_one_step(false);
+            }
+            StudioRibbonCommand::ToggleReflections => {
+                {
+                    let mut st = self.state.borrow_mut();
+                    st.config.enable_reflections = !st.config.enable_reflections;
+                    st.engine.reset_accumulation();
+                }
+                self.sync_inspector_from_document();
+                self.refresh_chrome_states();
+                self.render_one_step(false);
+            }
+            StudioRibbonCommand::ToggleAo => {
+                {
+                    let mut st = self.state.borrow_mut();
+                    st.config.enable_ambient_occlusion = !st.config.enable_ambient_occlusion;
+                    st.engine.reset_accumulation();
+                }
+                self.sync_inspector_from_document();
+                self.refresh_chrome_states();
+                self.render_one_step(false);
+            }
+            StudioRibbonCommand::ToggleSnapGrid => {
+                let enabled = {
+                    let mut st = self.state.borrow_mut();
+                    st.snap_to_grid = !st.snap_to_grid;
+                    st.snap_to_grid
+                };
+                self.cmd_result_lbl.set_text(Some(if enabled {
+                    "// Result: Grid Snap Enabled (0.25 unit increment)"
+                } else {
+                    "// Result: Grid Snap Disabled"
+                }));
+                self.refresh_chrome_states();
+            }
+            StudioRibbonCommand::ToggleSmoothNormals => {
+                {
+                    let mut st = self.state.borrow_mut();
+                    if let Some(n) = st.engine.document.selected_node_mut() {
+                        n.modifiers.smooth_shading = !n.modifiers.smooth_shading;
+                    }
+                    st.engine.sync_full_scene();
+                }
+                self.sync_inspector_from_document();
+                self.render_one_step(false);
+            }
+            StudioRibbonCommand::ToggleViewportHud => {
+                self.state.borrow_mut().show_viewport_hud = !self.state.borrow().show_viewport_hud;
+                self.refresh_viewport_overlays();
+            }
+            StudioRibbonCommand::ToggleViewportGizmo => {
+                self.state.borrow_mut().show_viewport_gizmo =
+                    !self.state.borrow().show_viewport_gizmo;
+                self.refresh_viewport_overlays();
+            }
+            StudioRibbonCommand::ToggleViewportAxes => {
+                self.state.borrow_mut().show_viewport_axes =
+                    !self.state.borrow().show_viewport_axes;
+                self.refresh_viewport_overlays();
+            }
             StudioRibbonCommand::ResetAccumulation => {
                 self.state.borrow_mut().engine.reset_accumulation();
                 self.render_one_step(false);
@@ -1717,41 +1947,74 @@ impl RayTracingStudio {
                 self.load_preset_scene(preset);
             }
             StudioRibbonCommand::SelectUiFxMode(mode) => {
-                self.state.borrow_mut().ui_fx_params.mode = mode;
+                {
+                    let mut st = self.state.borrow_mut();
+                    st.ui_fx_params.mode = mode;
+                    st.active_menu_set = 4;
+                    st.active_workspace = StudioWorkspacePreset::UiRayTracedEffects;
+                }
                 self.dock.focus_document(DOCK_ID_VIEWPORT_UIFX);
                 self.dock.focus_right_tab(DOCK_ID_ATTRIBUTE_EDITOR);
                 self.refresh_chrome_states();
                 self.render_one_step(false);
             }
             StudioRibbonCommand::ApplyWorkspace(ws) => {
+                self.state.borrow_mut().active_workspace = ws;
                 self.dock.apply_workspace(ws);
                 self.refresh_chrome_states();
                 self.render_one_step(false);
             }
+            StudioRibbonCommand::FocusRightDock(id) => {
+                self.dock.focus_right_tab(&id);
+            }
+            StudioRibbonCommand::FocusLeftDock(id) => {
+                self.dock.focus_left_tab(&id);
+            }
+            StudioRibbonCommand::FocusViewportDoc(id) => {
+                self.dock.focus_document(&id);
+                self.refresh_chrome_states();
+                self.render_one_step(false);
+            }
+            StudioRibbonCommand::SelectMenuSet(idx) => {
+                self.state.borrow_mut().active_menu_set = idx.min(4);
+                self.ribbon_bar.select_tab_index(idx.min(4));
+                self.refresh_chrome_states();
+            }
             StudioRibbonCommand::TabSelected(tab_id) => {
-                match tab_id.as_str() {
-                    "ui_rt_effects" => {
-                        self.dock.focus_document(DOCK_ID_VIEWPORT_UIFX);
+                let menu_set_idx = match tab_id.as_str() {
+                    "shading" => {
+                        self.dock.focus_document(DOCK_ID_VIEWPORT_3D);
                         self.dock.focus_right_tab(DOCK_ID_ATTRIBUTE_EDITOR);
+                        1
                     }
                     "rendering" => {
                         self.dock.focus_document(DOCK_ID_VIEWPORT_3D);
                         self.dock.focus_right_tab(DOCK_ID_RENDER_SETTINGS);
-                    }
-                    "shading" => {
-                        self.dock.focus_document(DOCK_ID_VIEWPORT_3D);
-                        self.dock.focus_right_tab(DOCK_ID_ATTRIBUTE_EDITOR);
+                        2
                     }
                     "realtime_rt" => {
                         self.dock.focus_document(DOCK_ID_VIEWPORT_3D);
                         self.dock.focus_left_tab(DOCK_ID_CONTENT_BROWSER);
+                        3
+                    }
+                    "ui_rt_effects" => {
+                        self.dock.focus_document(DOCK_ID_VIEWPORT_UIFX);
+                        self.dock.focus_right_tab(DOCK_ID_ATTRIBUTE_EDITOR);
+                        4
                     }
                     _ => {
                         self.dock.focus_document(DOCK_ID_VIEWPORT_3D);
+                        0
                     }
-                }
+                };
+                self.state.borrow_mut().active_menu_set = menu_set_idx;
                 self.refresh_chrome_states();
                 self.render_one_step(false);
+            }
+            StudioRibbonCommand::ShowHelp => {
+                self.cmd_result_lbl.set_text(Some(
+                    "// Commands: polyCube | polySphere | polyTorus | move X Y Z | rot X Y Z | scale S | subdiv | dup | del | undo | redo",
+                ));
             }
         }
     }
@@ -1856,7 +2119,6 @@ impl RayTracingStudio {
     #[allow(clippy::too_many_arguments)]
     fn wire_all_controls(
         self: &Rc<Self>,
-        vp_reset_cam_btn: Ref<Button>,
         cb_reset_btn: Ref<Button>,
         cb_drop_btn: Ref<Button>,
         cb_dup_btn: Ref<Button>,
@@ -1866,11 +2128,9 @@ impl RayTracingStudio {
         tb_ws_classic: Ref<Button>,
         tb_ws_render: Ref<Button>,
         tb_ws_uifx: Ref<Button>,
+        tb_ws_expert: Ref<Button>,
         tb_frame_btn: Ref<Button>,
         tb_fit_btn: Ref<Button>,
-        timeline_rewind_btn: Ref<Button>,
-        timeline_prev_btn: Ref<Button>,
-        timeline_next_btn: Ref<Button>,
         cmd_run_btn: Ref<Button>,
         uifx_ior_sl: Ref<Slider>,
         uifx_disp_sl: Ref<Slider>,
@@ -1933,6 +2193,16 @@ impl RayTracingStudio {
         }
         {
             let s = Rc::downgrade(self);
+            tb_ws_expert.click(move |_, _| {
+                if let Some(studio) = s.upgrade() {
+                    studio.handle_ribbon_command(StudioRibbonCommand::ApplyWorkspace(
+                        StudioWorkspacePreset::ExpertViewport,
+                    ));
+                }
+            });
+        }
+        {
+            let s = Rc::downgrade(self);
             tb_frame_btn.click(move |_, _| {
                 if let Some(studio) = s.upgrade() {
                     studio.handle_ribbon_command(StudioRibbonCommand::FrameSelected);
@@ -1959,37 +2229,89 @@ impl RayTracingStudio {
             });
         }
 
-        // Viewport Studio Panel Menu Bar buttons
-        for (q, btn) in &self.quality_buttons {
+        // Channel Box Display Layers visibility toggles (`geometry_Lyr` & `lighting_Lyr`)
+        {
             let s = Rc::downgrade(self);
-            let qual = *q;
+            self.layer_geom_vis_btn.click(move |_, _| {
+                if let Some(studio) = s.upgrade() {
+                    let vis = {
+                        let mut st = studio.state.borrow_mut();
+                        st.layer_geom_visible = !st.layer_geom_visible;
+                        let v = st.layer_geom_visible;
+                        for n in &mut st.engine.document.nodes {
+                            if !n.locked {
+                                n.visible = v;
+                            }
+                        }
+                        st.engine.sync_full_scene();
+                        v
+                    };
+                    studio.layer_geom_vis_btn.set_background(Some(brush(if vis {
+                        STUDIO_LIVE_GREEN
+                    } else {
+                        STUDIO_BTN_IDLE
+                    })));
+                    studio.rebuild_outliner();
+                    studio.sync_inspector_from_document();
+                    studio.render_one_step(false);
+                }
+            });
+        }
+        {
+            let s = Rc::downgrade(self);
+            self.layer_lights_vis_btn.click(move |_, _| {
+                if let Some(studio) = s.upgrade() {
+                    let vis = {
+                        let mut st = studio.state.borrow_mut();
+                        st.layer_lights_visible = !st.layer_lights_visible;
+                        let v = st.layer_lights_visible;
+                        for l in &mut st.engine.document.lights {
+                            l.visible = v;
+                        }
+                        st.engine.sync_lookdev();
+                        v
+                    };
+                    studio
+                        .layer_lights_vis_btn
+                        .set_background(Some(brush(if vis {
+                            STUDIO_LIVE_GREEN
+                        } else {
+                            STUDIO_BTN_IDLE
+                        })));
+                    studio.rebuild_outliner();
+                    studio.render_one_step(false);
+                }
+            });
+        }
+
+        // Attribute Editor Node-History Tabs (`[ Node ]` switches to Channel Box; others focus section)
+        {
+            let s = Rc::downgrade(self);
+            self.ae_node_tab_btn.click(move |_, _| {
+                if let Some(studio) = s.upgrade() {
+                    studio.dock.focus_right_tab(DOCK_ID_CHANNEL_BOX);
+                }
+            });
+        }
+        for (sec_idx, btn) in &self.ae_section_buttons {
+            let s = Rc::downgrade(self);
+            let idx = *sec_idx;
             btn.click(move |_, _| {
                 if let Some(studio) = s.upgrade() {
-                    studio.apply_display_quality(qual);
-                }
-            });
-        }
-        {
-            let s = Rc::downgrade(self);
-            self.vp_ipr_btn.click(move |_, _| {
-                if let Some(studio) = s.upgrade() {
-                    studio.handle_ribbon_command(StudioRibbonCommand::ToggleFastIpr);
-                }
-            });
-        }
-        {
-            let s = Rc::downgrade(self);
-            self.vp_turntable_btn.click(move |_, _| {
-                if let Some(studio) = s.upgrade() {
-                    studio.handle_ribbon_command(StudioRibbonCommand::ToggleTurntable);
-                }
-            });
-        }
-        {
-            let s = Rc::downgrade(self);
-            vp_reset_cam_btn.click(move |_, _| {
-                if let Some(studio) = s.upgrade() {
-                    studio.handle_ribbon_command(StudioRibbonCommand::ResetCamera);
+                    studio.ae_grid_source.collapse_all();
+                    studio
+                        .ae_grid_source
+                        .expand(&IndexPath::from_indexes(&[idx as i32]));
+                    for (other_idx, other_btn) in &studio.ae_section_buttons {
+                        other_btn.set_background(Some(brush(if *other_idx == idx {
+                            STUDIO_ACCENT
+                        } else {
+                            STUDIO_BTN_IDLE
+                        })));
+                    }
+                    studio
+                        .ae_node_tab_btn
+                        .set_background(Some(brush(STUDIO_BTN_IDLE)));
                 }
             });
         }
@@ -2557,65 +2879,6 @@ impl RayTracingStudio {
         wire_render_cb!(self.reflections_cb, enable_reflections);
         wire_render_cb!(self.ao_cb, enable_ambient_occlusion);
 
-        // Studio Time Slider controls
-        {
-            let s = Rc::downgrade(self);
-            let sl = self.timeline_slider.clone();
-            sl.value_changed(move |_, e| {
-                if let Some(studio) = s.upgrade()
-                    && !studio.syncing_controls.get()
-                {
-                    let frame = e.new_value();
-                    studio
-                        .timeline_frame_lbl
-                        .set_text(Some(&format!("{frame:.2}")));
-                    let moved = {
-                        let mut st = studio.state.borrow_mut();
-                        st.timeline_frame = frame;
-                        st.interactive_cooldown = 3;
-                        st.engine.set_realtime_time(((frame - 1.0) / 24.0) as f32)
-                    };
-                    if moved {
-                        studio.render_one_step(true);
-                    }
-                }
-            });
-        }
-        {
-            let s = Rc::downgrade(self);
-            self.timeline_play_btn.click(move |_, _| {
-                if let Some(studio) = s.upgrade() {
-                    studio.handle_ribbon_command(StudioRibbonCommand::ToggleRealtimePlay);
-                }
-            });
-        }
-        {
-            let s = Rc::downgrade(self);
-            timeline_rewind_btn.click(move |_, _| {
-                if let Some(studio) = s.upgrade() {
-                    studio.scrub_timeline_to(1.0);
-                }
-            });
-        }
-        {
-            let s = Rc::downgrade(self);
-            timeline_prev_btn.click(move |_, _| {
-                if let Some(studio) = s.upgrade() {
-                    let f = (studio.state.borrow().timeline_frame - 1.0).max(1.0);
-                    studio.scrub_timeline_to(f);
-                }
-            });
-        }
-        {
-            let s = Rc::downgrade(self);
-            timeline_next_btn.click(move |_, _| {
-                if let Some(studio) = s.upgrade() {
-                    let f = (studio.state.borrow().timeline_frame + 1.0).min(120.0);
-                    studio.scrub_timeline_to(f);
-                }
-            });
-        }
-
         // Script Command Line
         {
             let s = Rc::downgrade(self);
@@ -2649,21 +2912,17 @@ impl RayTracingStudio {
     }
 
     fn scrub_timeline_to(&self, frame: f64) {
-        {
-            let _sync = CellBoolGuard::enter(&self.syncing_controls);
-            self.timeline_slider.set_range_value(frame);
-            self.timeline_frame_lbl
-                .set_text(Some(&format!("{frame:.2}")));
-        }
+        self.timeline.set_frame(frame);
         let moved = {
             let Ok(mut st) = self.state.try_borrow_mut() else {
                 return;
             };
             st.timeline_frame = frame;
+            st.interactive_cooldown = 3;
             st.engine.set_realtime_time(((frame - 1.0) / 24.0) as f32)
         };
         if moved {
-            self.render_one_step(false);
+            self.render_one_step(true);
         }
     }
 
@@ -2777,6 +3036,7 @@ impl RayTracingStudio {
                             }
                             DragAction::TransformNode => {
                                 let tool = st.active_tool;
+                                let snap = st.snap_to_grid;
                                 let (right, up) = st.engine.camera.screen_basis();
                                 let dist = st.engine.camera.distance;
                                 if let Some(n) = st.engine.document.selected_node_mut() {
@@ -2786,6 +3046,11 @@ impl RayTracingStudio {
                                             for i in 0..3 {
                                                 n.transform.translation[i] +=
                                                     (right[i] * dx - up[i] * dy) * s_fac;
+                                                if snap {
+                                                    n.transform.translation[i] =
+                                                        (n.transform.translation[i] * 4.0).round()
+                                                            * 0.25;
+                                                }
                                             }
                                         }
                                         TransformTool::Rotate => {
@@ -3069,6 +3334,7 @@ impl RayTracingStudio {
 
         if let Some(n) = &selected_node {
             self.cb_node_header.set_text(Some(&n.name));
+            self.ae_node_tab_btn.set_content(Some(boxed_text(&n.name)));
             self.cb_visible_cb.set_is_checked(Some(n.visible));
             self.cb_smooth_cb
                 .set_is_checked(Some(n.modifiers.smooth_shading));
@@ -3205,11 +3471,18 @@ impl RayTracingStudio {
     }
 
     fn refresh_chrome_states(&self) {
-        // Snapshot chrome state and drop `self.state` BEFORE touching any Ribbon/Button widgets.
+        // Snapshot chrome state and drop `self.state` BEFORE touching any Ribbon/Button/ComboBox widgets.
         let (
             active_tool,
             view_label,
+            fov_deg,
             display_quality,
+            active_menu_set,
+            active_workspace,
+            snap_to_grid,
+            enable_shadows,
+            enable_reflections,
+            enable_ao,
             ipr_scaling,
             auto_orbit,
             realtime_playing,
@@ -3233,7 +3506,14 @@ impl RayTracingStudio {
             (
                 st.active_tool,
                 st.engine.camera.view_label,
+                st.engine.camera.fov_y_degrees,
                 st.display_quality,
+                st.active_menu_set,
+                st.active_workspace,
+                st.snap_to_grid,
+                st.config.enable_shadows,
+                st.config.enable_reflections,
+                st.config.enable_ambient_occlusion,
                 st.config.interactive_ipr_scaling,
                 st.auto_orbit,
                 st.realtime_playing,
@@ -3251,7 +3531,31 @@ impl RayTracingStudio {
         {
             let _sync = CellBoolGuard::enter(&self.syncing_controls);
 
-            // Sync Left Tool Box & Ribbon Tool Toggles
+            // Sync Top Status Line (Menu Set ComboBox, Snap/Ray toggles, Workspace ComboBox)
+            self.header_bars.sync_state(
+                active_menu_set as i32,
+                active_workspace,
+                snap_to_grid,
+                enable_shadows,
+                enable_reflections,
+                enable_ao,
+                ipr_scaling,
+                paused,
+            );
+
+            // Sync Viewport Icon Toolbar & Camera Orientation Pill
+            self.viewport_chrome.sync_toolbar(
+                display_quality.hotkey_num(),
+                enable_shadows,
+                enable_reflections,
+                enable_ao,
+                ipr_scaling,
+                auto_orbit,
+                view_label,
+                fov_deg,
+            );
+
+            // Sync Left Tool Box active tool highlight
             for (tool, btn) in &self.toolbox_buttons {
                 btn.set_background(Some(brush(if *tool == active_tool {
                     STUDIO_ACCENT
@@ -3259,42 +3563,13 @@ impl RayTracingStudio {
                     STUDIO_BTN_IDLE
                 })));
             }
-            for (tool, t) in &self.ribbon_bar.tool_toggles {
-                t.set_is_checked(Some(*tool == active_tool));
-            }
 
-            // Sync Camera Preset toggles & Viewport camera pill
-            self.vp_hud_cam_text.set_text(Some(view_label.label()));
+            // Sync Ribbon Camera Preset toggles
             for (v, t) in &self.ribbon_bar.view_toggles {
                 t.set_is_checked(Some(*v == view_label));
             }
 
-            // Sync Viewport Shading Quality buttons
-            for (q, btn) in &self.quality_buttons {
-                btn.set_background(Some(brush(if *q == display_quality {
-                    STUDIO_ACCENT
-                } else {
-                    STUDIO_BTN_IDLE
-                })));
-            }
-
             // Sync IPR / Turntable / Playback toggles
-            self.vp_ipr_btn.set_content(Some(boxed_text(if ipr_scaling {
-                "IPR: On"
-            } else {
-                "IPR: Off"
-            })));
-            self.vp_ipr_btn.set_background(Some(brush(if ipr_scaling {
-                STUDIO_ACCENT
-            } else {
-                STUDIO_BTN_IDLE
-            })));
-            self.vp_turntable_btn
-                .set_background(Some(brush(if auto_orbit {
-                    STUDIO_ACCENT
-                } else {
-                    STUDIO_BTN_IDLE
-                })));
             self.ribbon_bar.ipr_toggle.set_is_checked(Some(ipr_scaling));
             self.ribbon_bar
                 .turntable_toggle
@@ -3303,18 +3578,7 @@ impl RayTracingStudio {
                 .play_toggle
                 .set_is_checked(Some(realtime_playing));
             self.ribbon_bar.pause_toggle.set_is_checked(Some(paused));
-            self.timeline_play_btn
-                .set_content(Some(boxed_text(if realtime_playing {
-                    "■ Stop"
-                } else {
-                    "▶ Play"
-                })));
-            self.timeline_play_btn
-                .set_background(Some(brush(if realtime_playing {
-                    STUDIO_LIVE_GREEN
-                } else {
-                    STUDIO_BTN_IDLE
-                })));
+            self.timeline.set_playing(realtime_playing);
 
             // Sync Content Browser scene highlight
             for (preset, btn) in &self.scene_browser_buttons {
@@ -3382,14 +3646,95 @@ impl RayTracingStudio {
             for (m, t) in &self.ribbon_bar.uifx_toggles {
                 t.set_is_checked(Some(*m == cur_fx));
             }
-
-            self.vp_hud_top_text.set_text(Some(&format!(
-                "{} · Alt+LMB Tumble · MMB Track · RMB Dolly",
-                active_tool.label()
-            )));
         }
 
         self.refresh_status_bar();
+        self.refresh_viewport_overlays();
+    }
+
+    fn refresh_viewport_overlays(&self) {
+        let snap = {
+            let Ok(st) = self.state.try_borrow() else {
+                return;
+            };
+            (
+                st.show_viewport_hud,
+                st.show_viewport_axes,
+                st.show_viewport_gizmo,
+                st.active_tool,
+                st.engine.camera,
+                st.engine
+                    .document
+                    .selected_node()
+                    .map(|n| n.world_bounding_sphere().0),
+                st.config.width,
+                st.config.height,
+                st.engine.document.nodes.len(),
+                st.engine.document.lights.len(),
+                st.last_telemetry.clone(),
+                st.config.target_spp,
+            )
+        };
+        let (
+            show_hud,
+            show_axes,
+            show_gizmo,
+            tool,
+            camera,
+            sel_pos,
+            rw,
+            rh,
+            node_count,
+            light_count,
+            last_tel,
+            target_spp,
+        ) = snap;
+
+        let bounds = self.viewport_3d_stage.bounds();
+        self.timeline.redraw_ruler(false);
+        self.viewport_chrome.update_axis_triad(show_axes, &camera);
+        self.viewport_chrome.update_transform_gizmo(
+            show_gizmo,
+            tool,
+            sel_pos,
+            &camera,
+            bounds.width,
+            bounds.height,
+            rw,
+            rh,
+        );
+
+        if let Some(report) = last_tel {
+            let line1 = format!(
+                "Tris: {}   Nodes: {}   Lights: {}",
+                report.triangle_count, node_count, light_count
+            );
+            let mut flags = String::new();
+            if report.blas_compacted {
+                flags.push_str(" · CompactBLAS");
+            }
+            if report.tlas_update_count > 0 {
+                flags.push_str(&format!(
+                    " · BLAS:{} TLAS:{}",
+                    report.blas_build_count, report.tlas_update_count
+                ));
+            }
+            let line2 = format!(
+                "{} · {:.0} FPS · {}/{} spp{}",
+                report.active_tier.display_name(),
+                report.smoothed_fps,
+                report.total_samples_per_pixel,
+                target_spp,
+                flags
+            );
+            self.viewport_chrome.update_hud(show_hud, &line1, &line2);
+        } else {
+            self.viewport_chrome.update_hud(
+                show_hud,
+                &format!("Nodes: {node_count}   Lights: {light_count}"),
+                "ProGPU wgpu 31 · Ready",
+            );
+        }
     }
 
     fn refresh_status_bar(&self) {
@@ -3420,6 +3765,7 @@ impl RayTracingStudio {
         };
         self.status_selected_text.set_text(Some(&sel_txt));
         self.status_camera_text.set_text(Some(&cam_txt));
+        self.refresh_viewport_overlays();
     }
 
     fn start_render_loop(self: &Rc<Self>) {
@@ -3479,9 +3825,7 @@ impl RayTracingStudio {
         };
 
         if let Some(f) = new_frame {
-            let _sync = CellBoolGuard::enter(&self.syncing_controls);
-            self.timeline_slider.set_range_value(f);
-            self.timeline_frame_lbl.set_text(Some(&format!("{f:.2}")));
+            self.timeline.set_frame(f);
         }
 
         if should_step {
@@ -3547,10 +3891,10 @@ impl RayTracingStudio {
             if let Ok(mut presenter) = self.presenter_3d.try_borrow_mut() {
                 presenter.present(&self.viewport_3d_image, report.width, report.height, &rgba);
             }
-            self.update_3d_hud(&report);
             if let Ok(mut st) = self.state.try_borrow_mut() {
-                st.last_telemetry = Some(report);
+                st.last_telemetry = Some(report.clone());
             }
+            self.update_3d_hud(&report);
             if tier_changed {
                 self.refresh_chrome_states();
             }
