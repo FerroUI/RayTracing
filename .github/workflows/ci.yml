@@ -1,0 +1,29 @@
+name: CI
+
+# Build, tests, the browser site (ProGPU WebGPU + fast wasm brotli loader) and its GitHub Pages
+# deployment, with the shared workflow of FerroUI (FerroUI/docs/apps.md).
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  app:
+    uses: wieslawsoltes/FerroUI/.github/workflows/app.yml@main
+    with:
+      test: -p raytracing-app --lib
+      browser-package: raytracing-app
+      browser-brotli: true
+      smoke: true
+      pages: true

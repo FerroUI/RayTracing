@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
+    <meta name="theme-color" content="#0d1117">
+    <meta name="description" content="FerroUI Ray Tracing Studio — interactive multi-tier ProGPU ray tracing samples running natively in your browser via WebGPU and Brotli-compressed WebAssembly.">
+    <title>FerroUI Ray Tracing Studio — ProGPU</title>
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg">
+    <link rel="stylesheet" href="./app.css">
+</head>
+<body>
+    <main id="out" aria-label="FerroUI Ray Tracing Studio">
+        <div class="ferroui-splash" role="status" aria-live="polite">
+            <div class="splash-inner">
+                <div class="wordmark">
+                    <span class="brand-mark" aria-hidden="true">RT</span>
+                    <span>FerroUI Ray Tracing</span>
+                </div>
+                <p id="loading-message">Loading ProGPU WebGPU runtime</p>
+                <div class="loading-track" aria-hidden="true"><span></span></div>
+                <pre id="loading-error" hidden></pre>
+            </div>
+        </div>
+    </main>
+    <noscript>Enable JavaScript and WebGPU to run FerroUI Ray Tracing Studio.</noscript>
+    <script type="module" src="./main.js"></script>
+</body>
+</html>

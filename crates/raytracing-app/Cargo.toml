@@ -1,0 +1,48 @@
+[package]
+name = "raytracing-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+build = "build.rs"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "raytracing-app"
+path = "src/main.rs"
+
+[dependencies]
+bytemuck = { version = "1.24", features = ["derive"] }
+ferroui-base = { workspace = true }
+ferroui-controls = { workspace = true }
+ferroui-fonts-inter = { workspace = true }
+ferroui-markup-xaml = { workspace = true }
+ferroui-progpu = { workspace = true }
+ferroui-themes-fluent = { workspace = true }
+progpu = { workspace = true }
+
+[target.'cfg(not(target_os = "emscripten"))'.dependencies]
+ferroui-headless = { workspace = true }
+image = { version = "0.25", default-features = false, features = ["png"] }
+pollster = "0.4"
+progpu = { workspace = true, features = ["gpu"] }
+
+[target.'cfg(target_os = "emscripten")'.dependencies]
+ferroui-browser = { workspace = true, default-features = false, features = ["progpu"] }
+js-sys = { workspace = true }
+wasm-bindgen = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ferroui-x11 = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+ferroui-win32 = { workspace = true, default-features = false }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+ferroui-native = { workspace = true }
+
+[build-dependencies]
+ferroui-build = { workspace = true }
