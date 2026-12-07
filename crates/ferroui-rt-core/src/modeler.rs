@@ -687,7 +687,7 @@ pub fn subdivide_mesh(mesh: &RayTracingMesh) -> RayTracingMesh {
         idx
     };
 
-    for tri in mesh.indices.chunks_exact(3) {
+    for tri in mesh.indices.as_chunks::<3>().0 {
         let (a, b, c) = (tri[0], tri[1], tri[2]);
         let ab = midpoint(a, b);
         let bc = midpoint(b, c);
@@ -704,7 +704,7 @@ pub fn subdivide_mesh(mesh: &RayTracingMesh) -> RayTracingMesh {
 
 fn recompute_smooth_normals(mesh: &mut RayTracingMesh) {
     let mut accum = vec![[0.0f32; 3]; mesh.positions.len()];
-    for tri in mesh.indices.chunks_exact(3) {
+    for tri in mesh.indices.as_chunks::<3>().0 {
         let p0 = mesh.positions[tri[0] as usize];
         let p1 = mesh.positions[tri[1] as usize];
         let p2 = mesh.positions[tri[2] as usize];
@@ -735,7 +735,7 @@ fn make_flat_shaded(mesh: &RayTracingMesh) -> RayTracingMesh {
     let mut positions = Vec::with_capacity(mesh.indices.len());
     let mut normals = Vec::with_capacity(mesh.indices.len());
     let mut indices = Vec::with_capacity(mesh.indices.len());
-    for tri in mesh.indices.chunks_exact(3) {
+    for tri in mesh.indices.as_chunks::<3>().0 {
         let p0 = mesh.positions[tri[0] as usize];
         let p1 = mesh.positions[tri[1] as usize];
         let p2 = mesh.positions[tri[2] as usize];

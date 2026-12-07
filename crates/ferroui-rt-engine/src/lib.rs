@@ -447,6 +447,20 @@ impl StudioRayTracingEngine {
         }
     }
 
+    /// Deterministically scrub real-time animation timeline to `time_sec`.
+    pub fn set_realtime_time(&mut self, time_sec: f32) -> bool {
+        let (geom_moved, lights_moved) = self.document.set_animation_time(time_sec);
+        if geom_moved {
+            self.sync_full_scene();
+            true
+        } else if lights_moved {
+            self.sync_lookdev();
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn supports_preference(&self, pref: RayTracingBackendPreference) -> bool {
         match pref {
             RayTracingBackendPreference::Auto | RayTracingBackendPreference::CpuReference => true,
@@ -900,7 +914,9 @@ mod tests {
                 (rep_full.width * rep_full.height * 4) as usize
             );
             let lit = rgba_full
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .filter(|px| px[0] > 5 || px[1] > 5 || px[2] > 5)
                 .count();
             assert!(lit > 40, "{} rendered too dark ({lit})", preset.title());
