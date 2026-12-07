@@ -1,5 +1,6 @@
 [package]
 name = "raytracing-app"
+description = "FerroUI 3D Ray Tracing Studio desktop & browser host application"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -15,24 +16,25 @@ name = "raytracing-app"
 path = "src/main.rs"
 
 [dependencies]
-bytemuck = { version = "1.24", features = ["derive"] }
 ferroui-base = { workspace = true }
 ferroui-controls = { workspace = true }
 ferroui-fonts-inter = { workspace = true }
 ferroui-markup-xaml = { workspace = true }
 ferroui-progpu = { workspace = true }
+ferroui-rt-core = { path = "../ferroui-rt-core" }
+ferroui-rt-engine = { path = "../ferroui-rt-engine" }
+ferroui-rt-studio-ui = { path = "../ferroui-rt-studio-ui" }
+ferroui-rt-ui-effects = { path = "../ferroui-rt-ui-effects" }
 ferroui-themes-fluent = { workspace = true }
 progpu = { workspace = true }
 
 [target.'cfg(not(target_os = "emscripten"))'.dependencies]
 ferroui-headless = { workspace = true }
 image = { version = "0.25", default-features = false, features = ["png"] }
-pollster = "0.4"
 progpu = { workspace = true, features = ["gpu"] }
 
 [target.'cfg(target_os = "emscripten")'.dependencies]
 ferroui-browser = { workspace = true, default-features = false, features = ["progpu"] }
-js-sys = { workspace = true }
 wasm-bindgen = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]

@@ -1,0 +1,16 @@
+[package]
+name = "ferroui-rt-studio-ui"
+description = "Reusable modern dark-neutral 3D DCC Studio UI kit and workspace shell for ProGPU ray tracing and real-time UI ray-traced effects"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+ferroui-base = { workspace = true }
+ferroui-controls = { workspace = true }
+ferroui-rt-core = { path = "../ferroui-rt-core" }
+ferroui-rt-engine = { path = "../ferroui-rt-engine" }
+ferroui-rt-ui-effects = { path = "../ferroui-rt-ui-effects" }
+progpu = { workspace = true }

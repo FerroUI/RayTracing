@@ -1,6 +1,5 @@
 //! FerroUI application bootstrap and lifetime wiring (desktop window + browser single view).
 
-use crate::ui::RayTracingStudio;
 use ferroui_base::media::FontManagerOptions;
 use ferroui_base::styling::ThemeVariant;
 use ferroui_base::{FerroObjectImpl, Ref, ferro_class, ferro_impl_classes, instantiate};
@@ -8,6 +7,7 @@ use ferroui_controls::{
     AppBuilder, Application, ApplicationImpl, ApplicationImplExt, Control, NewApplication, Window,
 };
 use ferroui_fonts_inter::AppBuilderExtension;
+use ferroui_rt_studio_ui::RayTracingStudio;
 use ferroui_themes_fluent::FluentTheme;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -55,11 +55,11 @@ impl ApplicationImpl for App {
             .and_then(|l| l.as_classic_desktop_style_application_lifetime())
         {
             let window = Window::new();
-            window.set_title(Some("FerroUI Ray Tracing Studio — ProGPU".into()));
-            window.set_width(1360.0);
-            window.set_height(840.0);
-            window.set_min_width(860.0);
-            window.set_min_height(560.0);
+            window.set_title(Some("FerroUI 3D Studio — ProGPU Ray Tracing".into()));
+            window.set_width(1480.0);
+            window.set_height(900.0);
+            window.set_min_width(960.0);
+            window.set_min_height(600.0);
             window.set_content(Some(Control::boxed(studio.root())));
             desktop.set_main_window(Some(window));
         }
@@ -68,7 +68,7 @@ impl ApplicationImpl for App {
     }
 }
 
-/// Construct the configured [`AppBuilder`] with embedded Inter font.
+/// Construct the configured [`AppBuilder`] with embedded Inter font and explicit default family.
 pub fn build_app() -> AppBuilder {
     AppBuilder::configure::<App>()
         .with_inter_font()

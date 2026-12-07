@@ -40,7 +40,7 @@ pub fn configure(builder: AppBuilder, software: bool) -> AppBuilder {
         builder
             .with(Rc::new(X11PlatformOptions {
                 rendering_mode: modes,
-                wm_class: Some("FerroUIRayTracing".to_owned()),
+                wm_class: Some("FerroUI3DStudio".to_owned()),
                 use_retained_framebuffer: Some(true),
                 use_x_shm_framebuffer: Some(true),
                 ..X11PlatformOptions::default()
@@ -71,7 +71,9 @@ pub fn configure(builder: AppBuilder, software: bool) -> AppBuilder {
     }
 }
 
-/// Launch the interactive desktop window or run `--render-smoke <out.png>`.
+/// Launch the interactive desktop window or run headless smoke renders:
+/// - `--render-smoke <out.png>`: renders Architectural Showroom on best ProGPU tier
+/// - `--render-ui-fx <out.png>`: renders Real-Time Ray-Traced UI Effects (Refractive Glass & Lens)
 pub fn run() -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(index) = args.iter().position(|arg| arg == "--render-smoke") {
@@ -81,6 +83,13 @@ pub fn run() -> i32 {
         };
         return render_smoke_png(path);
     }
+    if let Some(index) = args.iter().position(|arg| arg == "--render-ui-fx") {
+        let Some(path) = args.get(index + 1) else {
+            eprintln!("Usage: raytracing-app --render-ui-fx <output.png>");
+            return 2;
+        };
+        return render_ui_fx_png(path);
+    }
 
     let software = args.iter().any(|arg| arg == "--software");
     let builder = configure(crate::app::build_app(), software);
@@ -88,36 +97,34 @@ pub fn run() -> i32 {
 }
 
 fn render_smoke_png(out_path: &str) -> i32 {
-    use crate::engine::RayTracingEngine;
-    use progpu::ray_tracing::{RayTracingPresetScene, RayTracingRenderSettings};
+    use ferroui_rt_core::StudioPresetScene;
+    use ferroui_rt_engine::{StudioRayTracingEngine, StudioRenderConfig};
 
-    let mut engine = RayTracingEngine::new();
-    engine.load_preset(RayTracingPresetScene::ReflectiveSpheres);
-    let mut settings = RayTracingRenderSettings {
-        width: 640,
-        height: 400,
+    let mut engine = StudioRayTracingEngine::new();
+    engine.load_preset(StudioPresetScene::ArchitecturalShowroom);
+    let config = StudioRenderConfig {
+        width: 800,
+        height: 500,
         samples_per_frame: 4,
-        max_bounces: 5,
-        frame_index: 0,
+        max_bounces: 6,
         ..Default::default()
     };
     let mut last_rgba = Vec::new();
     let mut last_report = None;
-    for frame in 0..8 {
-        settings.frame_index = frame;
-        match engine.render_frame(&settings) {
+    for _ in 0..8 {
+        match engine.render_frame(&config, false) {
             Ok((rgba, report)) => {
                 last_rgba = rgba;
                 last_report = Some(report);
             }
             Err(err) => {
-                eprintln!("RayTracing smoke render failed: {err}");
+                eprintln!("3D Studio smoke render failed: {err}");
                 return 1;
             }
         }
     }
-    let Some(img) = image::RgbaImage::from_raw(settings.width, settings.height, last_rgba) else {
-        eprintln!("Invalid RGBA8 frame dimensions");
+    let Some(img) = image::RgbaImage::from_raw(config.width, config.height, last_rgba) else {
+        eprintln!("Invalid RGBA8 dimensions");
         return 1;
     };
     if let Err(err) = img.save(out_path) {
@@ -126,14 +133,54 @@ fn render_smoke_png(out_path: &str) -> i32 {
     }
     if let Some(r) = last_report {
         println!(
-            "Saved {out_path} ({}x{}, tier={}, spp={}, tris={}, {:.1}ms)",
+            "Saved {out_path} ({}x{}, tier={}, spp={}, tris={}, {:.1}ms, {:.1} Mrays/s)",
             r.width,
             r.height,
             r.active_tier.display_name(),
             r.total_samples_per_pixel,
             r.triangle_count,
-            r.render_ms
+            r.render_ms,
+            r.mrays_per_sec
         );
     }
     0
+}
+
+fn render_ui_fx_png(out_path: &str) -> i32 {
+    use ferroui_rt_ui_effects::{
+        UiEffectParams, UiRayTracingEffectMode, UiRayTracingEffectsEngine,
+    };
+
+    let mut engine = UiRayTracingEffectsEngine::new();
+    let params = UiEffectParams {
+        mode: UiRayTracingEffectMode::RefractiveGlassCards,
+        width: 800,
+        height: 500,
+        pointer_x: 0.42,
+        pointer_y: 0.44,
+        animate_light: false,
+        time: 1.2,
+        ..Default::default()
+    };
+    match engine.render(&params) {
+        Ok((rgba, r)) => {
+            let Some(img) = image::RgbaImage::from_raw(r.width, r.height, rgba) else {
+                eprintln!("Invalid UI FX dimensions");
+                return 1;
+            };
+            if let Err(err) = img.save(out_path) {
+                eprintln!("Failed to save {out_path}: {err}");
+                return 1;
+            }
+            println!(
+                "Saved {out_path} ({}x{}, {:.2}ms, {})",
+                r.width, r.height, r.render_ms, r.backend_label
+            );
+            0
+        }
+        Err(err) => {
+            eprintln!("UI FX render failed: {err}");
+            1
+        }
+    }
 }

@@ -1,0 +1,21 @@
+[package]
+name = "ferroui-rt-engine"
+description = "High-performance multi-tier ProGPU ray tracing execution engine (desktop wgpu 31 HW RT + cached readback, browser double-buffered WebGPU compute, interactive IPR scaling, CPU reference)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+bytemuck = { version = "1.24", features = ["derive"] }
+ferroui-rt-core = { path = "../ferroui-rt-core" }
+progpu = { workspace = true }
+
+[target.'cfg(not(target_os = "emscripten"))'.dependencies]
+pollster = "0.4"
+progpu = { workspace = true, features = ["gpu"] }
+
+[target.'cfg(target_os = "emscripten")'.dependencies]
+js-sys = { workspace = true }
+wasm-bindgen = { workspace = true }

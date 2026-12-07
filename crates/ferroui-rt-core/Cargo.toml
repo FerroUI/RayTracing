@@ -1,0 +1,11 @@
+[package]
+name = "ferroui-rt-core"
+description = "Reusable headless 3D scene graph, parametric modeling primitives & modifiers, DCC camera rig, ray-cast picking, undo/redo, and PBR material/lighting studio for ProGPU ray tracing"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+progpu = { workspace = true }

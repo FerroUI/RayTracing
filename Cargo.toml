@@ -1,6 +1,10 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/ferroui-rt-core",
+    "crates/ferroui-rt-engine",
+    "crates/ferroui-rt-ui-effects",
+    "crates/ferroui-rt-studio-ui",
     "crates/raytracing-app",
 ]
 exclude = ["FerroUI"]
