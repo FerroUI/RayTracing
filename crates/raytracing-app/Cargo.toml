@@ -21,11 +21,12 @@ ferroui-controls = { workspace = true }
 ferroui-fonts-inter = { workspace = true }
 ferroui-markup-xaml = { workspace = true }
 ferroui-progpu = { workspace = true }
-ferroui-rt-core = { path = "../ferroui-rt-core" }
-ferroui-rt-engine = { path = "../ferroui-rt-engine" }
-ferroui-rt-studio-ui = { path = "../ferroui-rt-studio-ui" }
-ferroui-rt-ui-effects = { path = "../ferroui-rt-ui-effects" }
-ferroui-themes-fluent = { workspace = true }
+ferroui-rt-core = { workspace = true }
+ferroui-rt-engine = { workspace = true }
+ferroui-rt-studio-ui = { workspace = true }
+ferroui-rt-ui-effects = { workspace = true }
+ferroui-theme-studio = { workspace = true }
+ferroui-themes-winui = { workspace = true }
 progpu = { workspace = true }
 
 [target.'cfg(not(target_os = "emscripten"))'.dependencies]

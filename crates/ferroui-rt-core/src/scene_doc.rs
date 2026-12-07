@@ -99,6 +99,14 @@ impl SceneNode {
         };
         base_h * self.modifiers.extrude_y * self.transform.scale[1].abs()
     }
+
+    /// Triangle count of this node's parametric mesh after modifiers.
+    pub fn triangle_count(&self) -> usize {
+        build_primitive_mesh(self.primitive, self.modifiers)
+            .indices
+            .len()
+            / 3
+    }
 }
 
 /// An editable point / spherical area light in the scene.
@@ -238,6 +246,24 @@ impl SceneDocument {
     pub fn selected_node_mut(&mut self) -> Option<&mut SceneNode> {
         let id = self.selected_node?;
         self.nodes.iter_mut().find(|n| n.id == id)
+    }
+
+    pub fn select_node(&mut self, id: NodeId) {
+        if self.nodes.iter().any(|n| n.id == id) {
+            self.selected_node = Some(id);
+        }
+    }
+
+    pub fn toggle_visibility(&mut self, id: NodeId) {
+        if let Some(n) = self.nodes.iter_mut().find(|n| n.id == id) {
+            n.visible = !n.visible;
+        }
+    }
+
+    pub fn toggle_light_visibility(&mut self, id: NodeId) {
+        if let Some(l) = self.lights.iter_mut().find(|l| l.id == id) {
+            l.visible = !l.visible;
+        }
     }
 
     /// Add a new parametric primitive at an unoccupied offset, select it, and return its ID.
@@ -382,6 +408,180 @@ impl SceneDocument {
         (geom_moved, lights_moved)
     }
 
+    /// Deterministically jump the scene timeline to `time_sec` (used by Time Slider scrubbing).
+    pub fn set_animation_time(&mut self, time_sec: f32) -> (bool, bool) {
+        let dt = time_sec - self.animation_time;
+        if dt.abs() < 1e-6 {
+            return (false, false);
+        }
+        self.step_animation(dt)
+    }
+
+    /// Execute a 3D command-line instruction against the live scene graph.
+    ///
+    /// Supported commands:
+    /// - `polyCube`, `polySphere`, `polyCylinder`, `polyCone`, `polyTorus`, `polyPrism`, `polyCapsule`, `polyBevel`
+    /// - `pointLight`, `duplicate`, `delete`, `drop`, `subdiv`, `undo`, `redo`
+    /// - `move <x> <y> <z>`, `rotate <x> <y> <z>`, `scale <s>`, `select <name>`, `ls`, `help`
+    pub fn execute_script_command(&mut self, raw: &str) -> Result<String, String> {
+        let trimmed = raw.trim().trim_end_matches(';').trim();
+        if trimmed.is_empty() {
+            return Ok(String::new());
+        }
+        let parts: Vec<&str> = trimmed.split_whitespace().collect();
+        let cmd = parts[0].to_ascii_lowercase();
+        match cmd.as_str() {
+            "polycube" | "cube" => {
+                let id = self.add_primitive(PrimitiveSpec::default_cube(), MaterialPreset::StudioClay);
+                Ok(format!("// Result: Created pCube{id}"))
+            }
+            "polysphere" | "sphere" => {
+                let id =
+                    self.add_primitive(PrimitiveSpec::default_sphere(), MaterialPreset::MirrorChrome);
+                Ok(format!("// Result: Created pSphere{id}"))
+            }
+            "polycylinder" | "cylinder" => {
+                let id = self
+                    .add_primitive(PrimitiveSpec::default_cylinder(), MaterialPreset::BrushedSteel);
+                Ok(format!("// Result: Created pCylinder{id}"))
+            }
+            "polycone" | "cone" => {
+                let id = self
+                    .add_primitive(PrimitiveSpec::default_cone(), MaterialPreset::PolishedCopper);
+                Ok(format!("// Result: Created pCone{id}"))
+            }
+            "polytorus" | "torus" => {
+                let id = self.add_primitive(PrimitiveSpec::default_torus(), MaterialPreset::Gold24K);
+                Ok(format!("// Result: Created pTorus{id}"))
+            }
+            "polyprism" | "prism" => {
+                let id =
+                    self.add_primitive(PrimitiveSpec::default_prism(), MaterialPreset::ClearGlass);
+                Ok(format!("// Result: Created pPrism{id}"))
+            }
+            "polycapsule" | "capsule" => {
+                let id = self.add_primitive(
+                    PrimitiveSpec::default_capsule(),
+                    MaterialPreset::EmeraldGlass,
+                );
+                Ok(format!("// Result: Created pCapsule{id}"))
+            }
+            "polybevel" | "bevel" => {
+                let id = self.add_primitive(
+                    PrimitiveSpec::default_beveled_block(),
+                    MaterialPreset::FrostedAcrylic,
+                );
+                Ok(format!("// Result: Created pBevel{id}"))
+            }
+            "pointlight" | "light" => {
+                let id = self.add_light();
+                Ok(format!("// Result: Created pointLight{id}"))
+            }
+            "duplicate" | "dup" => match self.duplicate_selected() {
+                Some(id) => Ok(format!("// Result: Duplicated node #{id}")),
+                None => Err("// Error: Select an unlocked mesh before duplicating.".to_owned()),
+            },
+            "delete" | "del" => {
+                if self.delete_selected() {
+                    Ok("// Result: Deleted selected node.".to_owned())
+                } else {
+                    Err("// Error: Cannot delete locked or empty selection.".to_owned())
+                }
+            }
+            "drop" => {
+                if self.drop_selected_to_ground() {
+                    Ok("// Result: Dropped selection onto Y = 0 ground plane.".to_owned())
+                } else {
+                    Err("// Error: No unlocked mesh selected.".to_owned())
+                }
+            }
+            "subdiv" | "polysmooth" => {
+                self.push_undo();
+                if let Some(n) = self.selected_node_mut() {
+                    n.modifiers.subdivisions = (n.modifiers.subdivisions + 1).min(2);
+                    let lvl = n.modifiers.subdivisions;
+                    let name = n.name.clone();
+                    Ok(format!("// Result: {name}.subdivisions = {lvl}"))
+                } else {
+                    Err("// Error: No mesh selected.".to_owned())
+                }
+            }
+            "move" if parts.len() >= 4 => {
+                let x: f32 = parts[1].parse().map_err(|_| "// Error: invalid X".to_owned())?;
+                let y: f32 = parts[2].parse().map_err(|_| "// Error: invalid Y".to_owned())?;
+                let z: f32 = parts[3].parse().map_err(|_| "// Error: invalid Z".to_owned())?;
+                self.push_undo();
+                if let Some(n) = self.selected_node_mut() {
+                    n.transform.translation = [x, y, z];
+                    Ok(format!("// Result: move {x:.2} {y:.2} {z:.2}"))
+                } else {
+                    Err("// Error: No mesh selected.".to_owned())
+                }
+            }
+            "rotate" if parts.len() >= 4 => {
+                let x: f32 = parts[1].parse().map_err(|_| "// Error: invalid RX".to_owned())?;
+                let y: f32 = parts[2].parse().map_err(|_| "// Error: invalid RY".to_owned())?;
+                let z: f32 = parts[3].parse().map_err(|_| "// Error: invalid RZ".to_owned())?;
+                self.push_undo();
+                if let Some(n) = self.selected_node_mut() {
+                    n.transform.rotation_deg = [x, y, z];
+                    Ok(format!("// Result: rotate {x:.1} {y:.1} {z:.1}"))
+                } else {
+                    Err("// Error: No mesh selected.".to_owned())
+                }
+            }
+            "scale" if parts.len() >= 2 => {
+                let s: f32 = parts[1].parse().map_err(|_| "// Error: invalid scale".to_owned())?;
+                let clamped = s.clamp(0.05, 10.0);
+                self.push_undo();
+                if let Some(n) = self.selected_node_mut() {
+                    n.transform.scale = [clamped, clamped, clamped];
+                    Ok(format!("// Result: scale {clamped:.2}"))
+                } else {
+                    Err("// Error: No mesh selected.".to_owned())
+                }
+            }
+            "select" if parts.len() >= 2 => {
+                let query = parts[1].to_ascii_lowercase();
+                if let Some(node) = self
+                    .nodes
+                    .iter()
+                    .find(|n| n.name.to_ascii_lowercase().contains(&query))
+                {
+                    let id = node.id;
+                    let name = node.name.clone();
+                    self.selected_node = Some(id);
+                    Ok(format!("// Result: select -r {name}"))
+                } else {
+                    Err(format!("// Error: No node matching '{}'", parts[1]))
+                }
+            }
+            "ls" => {
+                let names: Vec<&str> = self.nodes.iter().map(|n| n.name.as_str()).collect();
+                Ok(format!("// Result: {}", names.join(" ")))
+            }
+            "undo" => {
+                if self.undo() {
+                    Ok("// Result: Undo".to_owned())
+                } else {
+                    Err("// Warning: Undo queue is empty.".to_owned())
+                }
+            }
+            "redo" => {
+                if self.redo() {
+                    Ok("// Result: Redo".to_owned())
+                } else {
+                    Err("// Warning: Redo queue is empty.".to_owned())
+                }
+            }
+            "help" => Ok(
+                "// Commands: polyCube polySphere polyCylinder polyCone polyTorus polyPrism polyCapsule polyBevel pointLight duplicate delete drop subdiv move x y z rotate x y z scale s select <name> ls undo redo"
+                    .to_owned(),
+            ),
+            _ => Err(format!("// Error: Unknown command '{}'. Try 'help'.", parts[0])),
+        }
+    }
+
     /// Compute combined bounding sphere of all unlocked visible objects (`A` Frame All).
     pub fn scene_bounding_sphere(&self) -> ([f32; 3], f32) {
         let mut min_p = [f32::INFINITY; 3];
@@ -430,7 +630,7 @@ impl SceneDocument {
             }
             let mesh = build_primitive_mesh(node.primitive, node.modifiers);
             let mat = node.transform.to_matrix3x4();
-            for tri in mesh.indices.chunks_exact(3) {
+            for tri in mesh.indices.as_chunks::<3>().0 {
                 let v0 = apply_mat3x4(&mat, mesh.positions[tri[0] as usize]);
                 let v1 = apply_mat3x4(&mat, mesh.positions[tri[1] as usize]);
                 let v2 = apply_mat3x4(&mat, mesh.positions[tri[2] as usize]);
@@ -582,5 +782,15 @@ mod tests {
         assert_eq!(doc.nodes.len(), 1);
         assert!(doc.redo());
         assert_eq!(doc.nodes.len(), 2);
+
+        let res = doc.execute_script_command("polyTorus;").unwrap();
+        assert!(res.contains("pTorus"));
+        assert_eq!(doc.nodes.len(), 3);
+        let mv = doc.execute_script_command("move 1.5 2.0 -0.5").unwrap();
+        assert!(mv.contains("1.50"));
+        assert_eq!(
+            doc.selected_node().unwrap().transform.translation,
+            [1.5, 2.0, -0.5]
+        );
     }
 }

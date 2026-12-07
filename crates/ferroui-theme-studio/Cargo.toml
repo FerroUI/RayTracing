@@ -1,0 +1,16 @@
+[package]
+name = "ferroui-theme-studio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Reusable 3D DCC dark workstation theme built on WinUI 3 for FerroUI, FerroDock, TreeDataGrid, and FerroRibbon"
+
+[dependencies]
+ferroui-base = { workspace = true }
+ferroui-controls = { workspace = true }
+ferroui-themes-winui = { workspace = true }
+ferroui-controls-treedatagrid = { workspace = true }
+ferrodock-ferro = { workspace = true }
+ferrodock-ferro-themes-fluent = { workspace = true }
+ferroribbon = { workspace = true }
+ferroribbon-core = { workspace = true }

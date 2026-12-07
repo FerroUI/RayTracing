@@ -1,0 +1,428 @@
+//! Studio Outliner built on `TreeDataGrid` (`HierarchicalTreeDataGridSource`).
+//!
+//! Displays the expandable 3D scene hierarchy (`world` -> `cameras`, `geometry` -> `Mesh` ->
+//! `Shape`/`Shader`, `lights`) with live search filtering, 2-way viewport selection sync,
+//! and interactive visibility toggles.
+
+use ferroui_base::collections::FerroList;
+use ferroui_base::layout::VerticalAlignment;
+use ferroui_base::media::{FontWeight, TextAlignment};
+use ferroui_base::{CornerRadius, Ref, Thickness};
+use ferroui_controls::templates::{FuncDataTemplate, IDataTemplate};
+use ferroui_controls::{
+    Border, Button, ColumnDefinition, Control, Grid, GridLength, GridUnitType, RowDefinition,
+    TextBox,
+};
+use ferroui_controls_treedatagrid::{
+    HierarchicalTreeDataGridSourceExtensions, TreeDataGrid, TreeDataGridSourceExtensions,
+    TreeDataGridSourceRef,
+};
+use ferroui_rt_core::{CameraPresetView, SceneDocument};
+use ferroui_theme_studio::tokens::{
+    STUDIO_ACCENT, STUDIO_BORDER_STRONG, STUDIO_BTN_IDLE, STUDIO_CHROME_BG, STUDIO_INPUT_BG,
+    STUDIO_LIVE_GREEN, STUDIO_PANEL_BG, STUDIO_TEXT_BRIGHT, STUDIO_TEXT_MUTED,
+    STUDIO_TEXT_SECONDARY, brush,
+};
+use ferroui_theme_studio::widgets::{boxed_text, label, studio_button};
+use ferroui_treedatagrid_core::{
+    Accessor, HierarchicalTreeDataGridSource, ITreeDataGridSource, IndexPath, Models,
+};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+/// What a row in the Studio Outliner represents.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutlinerTarget {
+    Group,
+    Camera(CameraPresetView),
+    SceneNode(u32),
+    NodeChild(u32),
+    Light(u32),
+}
+
+/// One hierarchical row model inside the Outliner `TreeDataGrid`.
+pub struct OutlinerItem {
+    pub name: String,
+    pub kind: String,
+    pub tris_text: String,
+    pub visible: Option<bool>,
+    pub locked: bool,
+    pub target: OutlinerTarget,
+    pub children: Vec<Rc<OutlinerItem>>,
+}
+
+impl PartialEq for OutlinerItem {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self, other)
+    }
+}
+
+impl OutlinerItem {
+    fn group(name: &str, kind: &str, children: Vec<Rc<OutlinerItem>>) -> Rc<Self> {
+        Rc::new(Self {
+            name: name.to_owned(),
+            kind: kind.to_owned(),
+            tris_text: String::new(),
+            visible: None,
+            locked: false,
+            target: OutlinerTarget::Group,
+            children,
+        })
+    }
+
+    fn children_models(&self) -> Option<Models<Self>> {
+        if self.children.is_empty() {
+            None
+        } else {
+            Some(Rc::new(FerroList::from_items(self.children.clone())) as Models<Self>)
+        }
+    }
+}
+
+/// Callbacks emitted by the Studio Outliner `TreeDataGrid`.
+#[derive(Clone)]
+pub struct OutlinerCallbacks {
+    pub on_select_node: Rc<dyn Fn(u32)>,
+    pub on_select_camera: Rc<dyn Fn(CameraPresetView)>,
+    pub on_toggle_node_visibility: Rc<dyn Fn(u32)>,
+    pub on_toggle_light_visibility: Rc<dyn Fn(u32)>,
+}
+
+/// Complete Studio Outliner panel hosting a filter bar + hierarchical `TreeDataGrid`.
+pub struct OutlinerPanel {
+    root: Ref<Border>,
+    filter_box: Ref<TextBox>,
+    grid: Ref<TreeDataGrid>,
+    source: RefCell<Option<Rc<HierarchicalTreeDataGridSource<OutlinerItem>>>>,
+    callbacks: OutlinerCallbacks,
+    suppress_selection: Cell<bool>,
+}
+
+impl OutlinerPanel {
+    pub fn new(callbacks: OutlinerCallbacks) -> Rc<Self> {
+        let filter_box = TextBox::new();
+        filter_box.set_placeholder_text(Some("Filter Outliner (DAG nodes)..."));
+        filter_box.set_font_size(11.0);
+        filter_box.set_padding(Thickness::new(6.0, 3.0, 6.0, 3.0));
+        filter_box.set_background(Some(brush(STUDIO_INPUT_BG)));
+        filter_box.set_foreground(Some(brush(STUDIO_TEXT_BRIGHT)));
+        filter_box.set_border_brush(Some(brush(STUDIO_BORDER_STRONG)));
+
+        let clear_btn = studio_button("×");
+        clear_btn.set_width(22.0);
+        clear_btn.set_padding(Thickness::uniform(0.0));
+
+        let filter_row = Grid::new();
+        filter_row
+            .column_definitions()
+            .add(ColumnDefinition::with_width(GridLength::star()));
+        filter_row
+            .column_definitions()
+            .add(ColumnDefinition::with_width(GridLength::auto()));
+        Grid::set_column(&filter_box, 0);
+        Grid::set_column(&clear_btn, 1);
+        clear_btn.set_margin(Thickness::new(4.0, 0.0, 0.0, 0.0));
+        filter_row.children().add(filter_box.clone());
+        filter_row.children().add(clear_btn.clone());
+
+        let filter_bar = Border::new();
+        filter_bar.set_background(Some(brush(STUDIO_CHROME_BG)));
+        filter_bar.set_border_brush(Some(brush(STUDIO_BORDER_STRONG)));
+        filter_bar.set_border_thickness(Thickness::new(0.0, 0.0, 0.0, 1.0));
+        filter_bar.set_padding(Thickness::new(5.0, 4.0, 5.0, 4.0));
+        filter_bar.set_child(Some(filter_row.upcast::<Control>()));
+
+        let grid = TreeDataGrid::new();
+        grid.set_background(Some(brush(STUDIO_PANEL_BG)));
+        grid.set_foreground(Some(brush(STUDIO_TEXT_BRIGHT)));
+        grid.set_font_size(11.5);
+        grid.set_can_user_resize_columns(true);
+        grid.set_can_user_sort_columns(false);
+
+        let layout = Grid::new();
+        layout
+            .row_definitions()
+            .add(RowDefinition::with_height(GridLength::auto()));
+        layout
+            .row_definitions()
+            .add(RowDefinition::with_height(GridLength::star()));
+        Grid::set_row(&filter_bar, 0);
+        Grid::set_row(&grid, 1);
+        layout.children().add(filter_bar);
+        layout.children().add(grid.clone());
+
+        let root = Border::new();
+        root.set_background(Some(brush(STUDIO_PANEL_BG)));
+        root.set_child(Some(layout.upcast::<Control>()));
+
+        let panel = Rc::new(Self {
+            root,
+            filter_box: filter_box.clone(),
+            grid: grid.clone(),
+            source: RefCell::new(None),
+            callbacks,
+            suppress_selection: Cell::new(false),
+        });
+
+        // Clear filter button
+        {
+            let fb = filter_box.clone();
+            clear_btn.click(move |_, _| {
+                fb.set_text(Some(""));
+            });
+        }
+
+        // Selection changed -> propagate to 3D viewport / Channel Box
+        {
+            let weak = Rc::downgrade(&panel);
+            let _sub = grid.selection_changed(move |_| {
+                let Some(panel) = weak.upgrade() else {
+                    return;
+                };
+                if panel.suppress_selection.get() {
+                    return;
+                }
+                let selected = panel
+                    .source
+                    .borrow()
+                    .as_ref()
+                    .and_then(|src| src.row_selection())
+                    .and_then(|sel| sel.base().selected_item());
+                if let Some(item) = selected {
+                    match item.target {
+                        OutlinerTarget::SceneNode(id) | OutlinerTarget::NodeChild(id) => {
+                            (panel.callbacks.on_select_node)(id);
+                        }
+                        OutlinerTarget::Camera(cam) => {
+                            (panel.callbacks.on_select_camera)(cam);
+                        }
+                        OutlinerTarget::Light(_) | OutlinerTarget::Group => {}
+                    }
+                }
+            });
+            std::mem::forget(_sub);
+        }
+
+        panel
+    }
+
+    pub fn root(&self) -> Ref<Border> {
+        self.root.clone()
+    }
+
+    pub fn filter_box(&self) -> Ref<TextBox> {
+        self.filter_box.clone()
+    }
+
+    /// Rebuild the hierarchical Studio DAG tree in `TreeDataGrid` from `doc`.
+    pub fn rebuild(&self, doc: &SceneDocument) {
+        let query = self
+            .filter_box
+            .text()
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+
+        let matches = |name: &str, kind: &str| {
+            query.is_empty()
+                || name.to_ascii_lowercase().contains(&query)
+                || kind.to_ascii_lowercase().contains(&query)
+        };
+
+        // 1. Default Studio cameras group
+        let cam_items: Vec<Rc<OutlinerItem>> = [
+            ("persp", CameraPresetView::Perspective),
+            ("top", CameraPresetView::Top),
+            ("front", CameraPresetView::Front),
+            ("side", CameraPresetView::Right),
+        ]
+        .into_iter()
+        .filter(|(n, _)| matches(n, "camera"))
+        .map(|(n, view)| {
+            Rc::new(OutlinerItem {
+                name: n.to_owned(),
+                kind: "camera".to_owned(),
+                tris_text: String::new(),
+                visible: None,
+                locked: true,
+                target: OutlinerTarget::Camera(view),
+                children: Vec::new(),
+            })
+        })
+        .collect();
+
+        // 2. Geometry DAG nodes (each with Studio Shape + Shader children)
+        let mut geom_items = Vec::new();
+        let mut selected_geom_idx: Option<usize> = None;
+        for node in &doc.nodes {
+            let kind = node.primitive.kind_name();
+            if !matches(&node.name, kind) {
+                continue;
+            }
+            if doc.selected_node == Some(node.id) {
+                selected_geom_idx = Some(geom_items.len());
+            }
+            let shape_child = Rc::new(OutlinerItem {
+                name: format!("{}Shape", node.name),
+                kind: format!("{kind}Mesh"),
+                tris_text: format!("{}", node.triangle_count()),
+                visible: None,
+                locked: node.locked,
+                target: OutlinerTarget::NodeChild(node.id),
+                children: Vec::new(),
+            });
+            let shader_child = Rc::new(OutlinerItem {
+                name: format!("{}SG", node.name),
+                kind: "StandardSurface".to_owned(),
+                tris_text: String::new(),
+                visible: None,
+                locked: false,
+                target: OutlinerTarget::NodeChild(node.id),
+                children: Vec::new(),
+            });
+            let display_name = if node.locked {
+                format!("{} [Lock]", node.name)
+            } else {
+                node.name.clone()
+            };
+            geom_items.push(Rc::new(OutlinerItem {
+                name: display_name,
+                kind: kind.to_owned(),
+                tris_text: format!("{}", node.triangle_count()),
+                visible: Some(node.visible),
+                locked: node.locked,
+                target: OutlinerTarget::SceneNode(node.id),
+                children: vec![shape_child, shader_child],
+            }));
+        }
+
+        // 3. Lights DAG group
+        let light_items: Vec<Rc<OutlinerItem>> = doc
+            .lights
+            .iter()
+            .filter(|l| matches(&l.name, "pointLight"))
+            .map(|l| {
+                Rc::new(OutlinerItem {
+                    name: l.name.clone(),
+                    kind: "pointLight".to_owned(),
+                    tris_text: String::new(),
+                    visible: Some(l.visible),
+                    locked: false,
+                    target: OutlinerTarget::Light(l.id),
+                    children: Vec::new(),
+                })
+            })
+            .collect();
+
+        let mut world_children = Vec::new();
+        if !cam_items.is_empty() {
+            world_children.push(OutlinerItem::group("cameras", "group", cam_items));
+        }
+        let geom_group_pos = world_children.len();
+        world_children.push(OutlinerItem::group(
+            &format!("geometry ({})", geom_items.len()),
+            "transform",
+            geom_items,
+        ));
+        if !light_items.is_empty() {
+            world_children.push(OutlinerItem::group(
+                &format!("lights ({})", light_items.len()),
+                "group",
+                light_items,
+            ));
+        }
+
+        let world = OutlinerItem::group("world", "dagRoot", world_children);
+        let root_items = Rc::new(FerroList::from_items(vec![world])) as Models<OutlinerItem>;
+
+        // Visibility cell template (matches both directly boxed `OutlinerItem` and `Rc<OutlinerItem>`)
+        let toggle_node = self.callbacks.on_toggle_node_visibility.clone();
+        let toggle_light = self.callbacks.on_toggle_light_visibility.clone();
+        let vis_template: Rc<dyn IDataTemplate> = FuncDataTemplate::new(
+            |data| data.is_some_and(|v| v.is::<OutlinerItem>() || v.is::<Rc<OutlinerItem>>()),
+            move |data, _| {
+                let boxed = data.as_ref()?;
+                let item: &OutlinerItem = boxed
+                    .downcast_ref::<OutlinerItem>()
+                    .or_else(|| boxed.downcast_ref::<Rc<OutlinerItem>>().map(|r| r.as_ref()))?;
+                let Some(is_vis) = item.visible else {
+                    let dash = label("·", 10.5, FontWeight::Normal, STUDIO_TEXT_MUTED);
+                    return Some(dash.upcast::<Control>());
+                };
+                let btn = Button::new();
+                btn.set_content(Some(boxed_text(if is_vis { "On" } else { "Off" })));
+                btn.set_padding(Thickness::new(5.0, 1.0, 5.0, 1.0));
+                btn.set_corner_radius(CornerRadius::uniform(2.0));
+                btn.set_font_size(10.0);
+                btn.set_vertical_alignment(VerticalAlignment::Center);
+                btn.set_background(Some(brush(if is_vis {
+                    STUDIO_LIVE_GREEN
+                } else {
+                    STUDIO_BTN_IDLE
+                })));
+                btn.set_foreground(Some(brush(if is_vis {
+                    STUDIO_TEXT_BRIGHT
+                } else {
+                    STUDIO_TEXT_SECONDARY
+                })));
+                let target = item.target;
+                let tn = toggle_node.clone();
+                let tl = toggle_light.clone();
+                btn.click(move |_, _| match target {
+                    OutlinerTarget::SceneNode(id) => tn(id),
+                    OutlinerTarget::Light(id) => tl(id),
+                    _ => {}
+                });
+                Some(btn.upcast::<Control>())
+            },
+            false,
+        );
+
+        let source = HierarchicalTreeDataGridSource::new(root_items)
+            .with_hierarchical_expander_text_column(
+                Some(boxed_text("Outliner Node")),
+                Accessor::member("Name", |x: &Rc<OutlinerItem>| x.name.clone()),
+                |x: &Rc<OutlinerItem>| x.children_models(),
+                |o| {
+                    o.width = GridLength::new(1.0, GridUnitType::Star);
+                },
+            )
+            .with_template_column(Some(boxed_text("Vis")), vis_template, None, |o| {
+                o.width = GridLength::new(36.0, GridUnitType::Pixel);
+            })
+            .with_text_column(
+                Some(boxed_text("Tris")),
+                Accessor::member("Tris", |x: &Rc<OutlinerItem>| x.tris_text.clone()),
+                |o| {
+                    o.width = GridLength::new(44.0, GridUnitType::Pixel);
+                    o.text_alignment = TextAlignment::Right;
+                },
+            );
+
+        // Expand `world`, `geometry`, and `lights` by default so DAG nodes are immediately visible
+        let geom_i = geom_group_pos as i32;
+        source.expand(&IndexPath::from_indexes(&[0]));
+        source.expand(&IndexPath::from_indexes(&[0, geom_i]));
+        if !doc.lights.is_empty() {
+            source.expand(&IndexPath::from_indexes(&[0, geom_i + 1]));
+        }
+
+        self.suppress_selection.set(true);
+        if let Some(sel_idx) = selected_geom_idx
+            && let Some(sel) = source.row_selection()
+        {
+            sel.base()
+                .set_selected_index(IndexPath::from_indexes(&[0, geom_i, sel_idx as i32]));
+        }
+        self.grid.set_source(Some(TreeDataGridSourceRef::new(
+            source.clone() as Rc<dyn ITreeDataGridSource>
+        )));
+        *self.source.borrow_mut() = Some(source);
+        self.suppress_selection.set(false);
+    }
+}
+
+/// Helper badge used on selected Outliner headers.
+pub fn studio_selected_accent() -> ferroui_base::media::Color {
+    STUDIO_ACCENT
+}

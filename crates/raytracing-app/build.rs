@@ -1,21 +1,44 @@
 fn main() {
     ferroui_build::Build::from_env()
         .type_system(ferroui_build::TypeSystem::Model)
-        .theme("FluentTheme")
+        .theme("WinUITheme")
         .theme_roots(&[
             "Window",
             "Button",
+            "ToggleButton",
+            "DropDownButton",
+            "SplitButton",
+            "RepeatButton",
             "CheckBox",
             "Slider",
             "ScrollViewer",
             "ScrollBar",
-            "RepeatButton",
             "Thumb",
             "Track",
+            "TextBox",
             "TextBlock",
             "Border",
             "Image",
+            "Grid",
+            "StackPanel",
+            "WrapPanel",
             "ContentPresenter",
+            "MenuFlyout",
+            "MenuFlyoutPresenter",
+            "MenuItem",
+            "FlyoutPresenter",
+            "ToolTip",
+            "Popup",
+            "TabControl",
+            "TabItem",
+            "TreeView",
+            "TreeViewItem",
+            "ItemsControl",
+            "ListBox",
+            "ListBoxItem",
+            "ComboBox",
+            "ComboBoxItem",
+            "GridSplitter",
         ])
         .run();
 }

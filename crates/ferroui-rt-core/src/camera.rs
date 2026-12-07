@@ -245,6 +245,12 @@ impl StudioCameraRig {
         self.focus_distance = b.focus_distance;
     }
 
+    /// Screen-space `(right, up)` orthonormal unit vectors for direct viewport manipulation.
+    pub fn screen_basis(&self) -> ([f32; 3], [f32; 3]) {
+        let (_, right, up) = self.to_camera().basis();
+        (right, up)
+    }
+
     /// Generate a normalized world-space picking ray `(origin, direction)` matching ProGPU's
     /// canonical WGSL pinhole camera projection for normalized viewport coordinates
     /// `u in [0, 1]` (left to right) and `v in [0, 1]` (top to bottom).

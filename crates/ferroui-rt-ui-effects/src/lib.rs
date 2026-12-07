@@ -598,7 +598,9 @@ mod tests {
             let (rgba, report) = engine.render(&params).expect("render ui rt effect");
             assert_eq!(rgba.len(), (report.width * report.height * 4) as usize);
             let lit = rgba
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .filter(|px| px[0] > 10 || px[1] > 10 || px[2] > 10)
                 .count();
             assert!(lit > 100, "{:?} produced too few lit pixels", mode);
