@@ -118,15 +118,12 @@ pub struct FrameTelemetry {
     pub converged: bool,
     pub adapter_name: String,
     pub backend_label: String,
-}
-
-#[cfg(not(target_os = "emscripten"))]
-struct StagingReadbackCache {
-    width: u32,
-    height: u32,
-    padded_row: u32,
-    buffer: progpu::wgpu::Buffer,
-    pixel_scratch: Vec<u8>,
+    pub blas_compacted: bool,
+    pub using_vertex_return: bool,
+    pub using_invocation_reorder: bool,
+    pub using_indirect_dispatch: bool,
+    pub blas_build_count: u64,
+    pub tlas_update_count: u64,
 }
 
 #[cfg(target_os = "emscripten")]
@@ -162,8 +159,6 @@ mod browser_bridge {
 pub struct StudioRayTracingEngine {
     #[cfg(not(target_os = "emscripten"))]
     gpu_renderer: Option<progpu::ray_tracing::RayTracingRenderer>,
-    #[cfg(not(target_os = "emscripten"))]
-    staging_cache: Option<StagingReadbackCache>,
 
     capabilities: RayTracingCapabilities,
     cpu_tracer: CpuRayTracer,
@@ -219,8 +214,6 @@ impl StudioRayTracingEngine {
         let mut engine = Self {
             #[cfg(not(target_os = "emscripten"))]
             gpu_renderer,
-            #[cfg(not(target_os = "emscripten"))]
-            staging_cache: None,
             capabilities,
             cpu_tracer: CpuRayTracer::new(),
             preset,
@@ -285,8 +278,8 @@ impl StudioRayTracingEngine {
         ));
 
         match req {
-            Ok((device, queue, _caps)) => {
-                match RayTracingRenderer::new(device, queue, adapter_summary.clone()) {
+            Ok((device, queue, dev_caps)) => {
+                match RayTracingRenderer::new_with_capabilities(device, queue, dev_caps) {
                     Ok(mut renderer) => {
                         let caps = renderer.capabilities().clone();
                         let _ = renderer.set_scene(initial_scene.clone());
@@ -355,7 +348,9 @@ impl StudioRayTracingEngine {
         self.sync_full_scene();
     }
 
-    /// Rebuild BVH / BLAS / TLAS after geometry, transform, modifier, or hierarchy edits.
+    /// Sync scene edits using fast in-place hardware TLAS refit (`ALLOW_UPDATE` + `PreferUpdate`)
+    /// whenever mesh topology is unchanged, falling back to full compacted BLAS/TLAS rebuild only
+    /// when meshes or instance counts change.
     pub fn sync_full_scene(&mut self) {
         self.compiled_scene = self.document.compile_to_progpu(self.camera.to_camera());
         self.buffers = RayTracingSceneBuffers::from_scene(&self.compiled_scene);
@@ -363,7 +358,7 @@ impl StudioRayTracingEngine {
 
         #[cfg(not(target_os = "emscripten"))]
         if let Some(renderer) = self.gpu_renderer.as_mut() {
-            let _ = renderer.set_scene(self.compiled_scene.clone());
+            let _ = renderer.update_scene_transforms(self.compiled_scene.clone());
         }
 
         #[cfg(target_os = "emscripten")]
@@ -382,26 +377,30 @@ impl StudioRayTracingEngine {
         }
     }
 
-    /// Lightweight sync for material/light/sky edits — avoids BVH rebuild on Browser WebGPU!
+    /// Lightweight sync for material/light/sky edits — updates GPU storage buffers in place with
+    /// **zero BLAS, TLAS, or BVH rebuilds** on both Desktop wgpu 31 and Browser WebGPU!
     pub fn sync_lookdev(&mut self) {
         self.compiled_scene = self.document.compile_to_progpu(self.camera.to_camera());
-        // Rebuild packed material/light tables cleanly
-        let fresh = RayTracingSceneBuffers::from_scene(&self.compiled_scene);
-        let same_topology = fresh.bvh_nodes.len() == self.buffers.bvh_nodes.len()
-            && fresh.bvh_triangles.len() == self.buffers.bvh_triangles.len();
-        self.buffers.materials = fresh.materials;
-        self.buffers.lights = fresh.lights;
+        let same_topology = self.compiled_scene.instances.len() == self.buffers.instance_meta.len();
+        self.buffers.materials =
+            progpu::ray_tracing::pack_gpu_materials(&self.compiled_scene.materials);
+        self.buffers.lights = progpu::ray_tracing::pack_gpu_lights(&self.compiled_scene.lights);
         if !same_topology {
-            self.buffers.bvh_nodes = fresh.bvh_nodes;
-            self.buffers.bvh_triangles = fresh.bvh_triangles;
-            self.buffers.hw_triangles = fresh.hw_triangles;
-            self.buffers.instance_triangle_offsets = fresh.instance_triangle_offsets;
+            self.buffers = RayTracingSceneBuffers::from_scene(&self.compiled_scene);
         }
         self.reset_accumulation();
 
         #[cfg(not(target_os = "emscripten"))]
         if let Some(renderer) = self.gpu_renderer.as_mut() {
-            let _ = renderer.set_scene(self.compiled_scene.clone());
+            if same_topology {
+                let _ = renderer.update_materials_and_lights(
+                    &self.compiled_scene.materials,
+                    &self.compiled_scene.lights,
+                    self.compiled_scene.sky,
+                );
+            } else {
+                let _ = renderer.set_scene(self.compiled_scene.clone());
+            }
         }
 
         #[cfg(target_os = "emscripten")]
@@ -540,7 +539,7 @@ impl StudioRayTracingEngine {
             let stats = renderer
                 .render_frame(&effective)
                 .map_err(|e| e.to_string())?;
-            let rgba = Self::readback_cached(renderer, &mut self.staging_cache)?;
+            let (_, _, rgba) = renderer.read_rgba8_blocking().map_err(|e| e.to_string())?;
             self.accumulated_frames = stats.accumulated_frames;
             let render_ms = start.elapsed().as_secs_f64() * 1000.0;
             self.smoothed_ms = self.smoothed_ms * 0.78 + render_ms * 0.22;
@@ -568,102 +567,17 @@ impl StudioRayTracingEngine {
                     converged,
                     adapter_name: self.capabilities.adapter_summary.clone(),
                     backend_label: "Native wgpu 31".to_owned(),
+                    blas_compacted: stats.blas_compacted,
+                    using_vertex_return: stats.using_vertex_return,
+                    using_invocation_reorder: stats.using_invocation_reorder,
+                    using_indirect_dispatch: stats.using_indirect_dispatch,
+                    blas_build_count: stats.blas_build_count,
+                    tlas_update_count: stats.tlas_update_count,
                 },
             ));
         }
 
         self.render_frame_cpu(config, settings, interactive, "Native CPU SAH-BVH")
-    }
-
-    /// Zero-allocation persistent staging readback (reuses `wgpu::Buffer` & scratch `Vec<u8>`
-    /// across frames of the same resolution instead of allocating a new GPU buffer per frame).
-    #[cfg(not(target_os = "emscripten"))]
-    fn readback_cached(
-        renderer: &progpu::ray_tracing::RayTracingRenderer,
-        cache_slot: &mut Option<StagingReadbackCache>,
-    ) -> Result<Vec<u8>, String> {
-        use progpu::wgpu;
-
-        let tex = renderer
-            .output_texture()
-            .ok_or_else(|| "no rendered frame".to_owned())?;
-        let extent = tex.size();
-        let width = extent.width;
-        let height = extent.height;
-        let unpadded_row = width * 4;
-        let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
-        let padded_row = unpadded_row.div_ceil(align) * align;
-
-        let need_alloc = cache_slot
-            .as_ref()
-            .is_none_or(|c| c.width != width || c.height != height);
-        if need_alloc {
-            let buffer = renderer.device().create_buffer(&wgpu::BufferDescriptor {
-                label: Some("FerroUI Studio Cached Staging"),
-                size: (padded_row as u64) * (height as u64),
-                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-                mapped_at_creation: false,
-            });
-            *cache_slot = Some(StagingReadbackCache {
-                width,
-                height,
-                padded_row,
-                buffer,
-                pixel_scratch: vec![0u8; (width as usize) * (height as usize) * 4],
-            });
-        }
-
-        let cache = cache_slot.as_mut().expect("staging cache initialized");
-        let mut encoder =
-            renderer
-                .device()
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("FerroUI Studio Staging Copy"),
-                });
-        encoder.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo {
-                texture: tex,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::TexelCopyBufferInfo {
-                buffer: &cache.buffer,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(cache.padded_row),
-                    rows_per_image: Some(height),
-                },
-            },
-            extent,
-        );
-        renderer.queue().submit([encoder.finish()]);
-
-        let slice = cache.buffer.slice(..);
-        let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |res| {
-            let _ = tx.send(res);
-        });
-        let _ = renderer.device().poll(wgpu::PollType::wait_indefinitely());
-        rx.recv()
-            .map_err(|_| "staging map channel closed".to_owned())?
-            .map_err(|e| format!("staging map failed: {e:?}"))?;
-
-        {
-            let data = slice
-                .get_mapped_range()
-                .map_err(|e| format!("staging mapped range failed: {e:?}"))?;
-            let row_bytes = unpadded_row as usize;
-            let stride = cache.padded_row as usize;
-            for y in 0..height as usize {
-                let src = y * stride;
-                let dst = y * row_bytes;
-                cache.pixel_scratch[dst..dst + row_bytes]
-                    .copy_from_slice(&data[src..src + row_bytes]);
-            }
-        }
-        cache.buffer.unmap();
-        Ok(cache.pixel_scratch.clone())
     }
 
     #[cfg(target_os = "emscripten")]
@@ -755,6 +669,12 @@ impl StudioRayTracingEngine {
                             converged,
                             adapter_name: adapter_label,
                             backend_label: "Browser WebGPU Compute (Double-Buffered)".to_owned(),
+                            blas_compacted: false,
+                            using_vertex_return: false,
+                            using_invocation_reorder: false,
+                            using_indirect_dispatch: false,
+                            blas_build_count: 0,
+                            tlas_update_count: 0,
                         },
                     ));
                 }
@@ -851,6 +771,12 @@ impl StudioRayTracingEngine {
                 converged,
                 adapter_name: self.capabilities.adapter_summary.clone(),
                 backend_label: status_label.to_owned(),
+                blas_compacted: false,
+                using_vertex_return: false,
+                using_invocation_reorder: false,
+                using_indirect_dispatch: false,
+                blas_build_count: 0,
+                tlas_update_count: 0,
             },
         ))
     }
@@ -859,14 +785,34 @@ impl StudioRayTracingEngine {
     pub fn parity_summary(&self) -> String {
         let c = &self.capabilities;
         let hw_rt = if c.supports_ray_tracing_pipelines {
-            "ACTIVE (wgpu 31 PR #10144)"
+            format!(
+                "ACTIVE (SER={}, Indirect={}, MaxDepth={})",
+                if c.supports_ray_tracing_invocation_reorder {
+                    "On"
+                } else {
+                    "Off"
+                },
+                if c.supports_ray_tracing_pipelines_indirect {
+                    "On"
+                } else {
+                    "Off"
+                },
+                c.max_ray_recursion_depth,
+            )
         } else {
-            "Vulkan VK_KHR_ray_tracing_pipeline"
+            "Vulkan VK_KHR_ray_tracing_pipeline".to_owned()
         };
         let hw_rq = if c.supports_ray_query {
-            "ACTIVE (BLAS + TLAS)"
+            format!(
+                "ACTIVE (Compacted BLAS + TLAS Refit, VertexReturn={})",
+                if c.supports_ray_hit_vertex_return {
+                    "On"
+                } else {
+                    "Off"
+                },
+            )
         } else {
-            "Metal / Vulkan / DX12"
+            "Metal / Vulkan / DX12".to_owned()
         };
         format!(
             "Rust (wgpu 31.0.1): {}\n\
@@ -920,6 +866,48 @@ mod tests {
                 .filter(|px| px[0] > 5 || px[1] > 5 || px[2] > 5)
                 .count();
             assert!(lit > 40, "{} rendered too dark ({lit})", preset.title());
+        }
+    }
+
+    #[test]
+    fn hardware_fast_paths_avoid_blas_rebuilds_on_transforms_and_lookdev() {
+        let mut engine = StudioRayTracingEngine::new();
+        let cfg = StudioRenderConfig {
+            width: 96,
+            height: 64,
+            samples_per_frame: 1,
+            max_bounces: 3,
+            ..Default::default()
+        };
+        engine.load_preset(StudioPresetScene::RealtimeOrbitLights);
+        let (_, rep0) = engine.render_frame(&cfg, false).expect("initial frame");
+        if rep0.active_tier.is_hardware_accelerated() {
+            assert!(
+                rep0.blas_compacted,
+                "expected compacted static BLAS on native hardware RT"
+            );
+            let initial_blas_builds = rep0.blas_build_count;
+            let initial_tlas_updates = rep0.tlas_update_count;
+
+            // Step real-time animation (moves objects & orbiting lights) -> must refit TLAS only!
+            assert!(engine.step_realtime_animation(0.25));
+            let (_, rep1) = engine.render_frame(&cfg, true).expect("animated frame");
+            assert_eq!(
+                rep1.blas_build_count, initial_blas_builds,
+                "transform animation must NOT rebuild BLASes"
+            );
+            assert!(
+                rep1.tlas_update_count > initial_tlas_updates,
+                "transform animation should increment TLAS refit count"
+            );
+
+            // LookDev edit -> must update GPU buffers in place with zero BLAS or TLAS rebuild!
+            let tlas_before_lookdev = rep1.tlas_update_count;
+            engine.document.sky.sun_intensity = 3.5;
+            engine.sync_lookdev();
+            let (_, rep2) = engine.render_frame(&cfg, false).expect("lookdev frame");
+            assert_eq!(rep2.blas_build_count, initial_blas_builds);
+            assert_eq!(rep2.tlas_update_count, tlas_before_lookdev);
         }
     }
 }
