@@ -1,0 +1,118 @@
+html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #0d1117;
+    color: #e6edf3;
+    font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+
+#out {
+    position: relative;
+    width: 100%;
+    height: 100%;
+}
+
+.ferroui-splash {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: radial-gradient(circle at 50% 35%, #162033 0%, #0d1117 70%);
+    transition: opacity 220ms ease;
+    z-index: 10;
+}
+
+.ferroui-splash.splash-close {
+    opacity: 0;
+    visibility: hidden;
+    display: none;
+    pointer-events: none;
+}
+
+.splash-inner {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 14px;
+    padding: 28px 36px;
+    border-radius: 14px;
+    background: rgba(22, 27, 34, 0.88);
+    border: 1px solid rgba(99, 179, 237, 0.22);
+    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+    max-width: 440px;
+    text-align: center;
+}
+
+.wordmark {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 20px;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+}
+
+.brand-mark {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 34px;
+    height: 34px;
+    border-radius: 9px;
+    background: linear-gradient(135deg, #38bdf8 0%, #818cf8 55%, #ec4899 100%);
+    color: #0b1120;
+    font-weight: 800;
+    font-size: 14px;
+}
+
+#loading-message {
+    margin: 0;
+    font-size: 13px;
+    color: #9fb3c8;
+}
+
+.loading-track {
+    width: 240px;
+    height: 4px;
+    border-radius: 999px;
+    background: rgba(148, 163, 184, 0.2);
+    overflow: hidden;
+}
+
+.loading-track span {
+    display: block;
+    width: 42%;
+    height: 100%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, #38bdf8, #818cf8, #ec4899);
+    animation: rt-progress 1.3s ease-in-out infinite;
+}
+
+@keyframes rt-progress {
+    0% { transform: translateX(-110%); }
+    100% { transform: translateX(260%); }
+}
+
+.ferroui-splash.failed .loading-track {
+    display: none;
+}
+
+#loading-error {
+    margin: 4px 0 0;
+    padding: 10px 12px;
+    max-width: 380px;
+    max-height: 180px;
+    overflow: auto;
+    text-align: left;
+    font-size: 11px;
+    color: #fca5a5;
+    background: rgba(127, 29, 29, 0.35);
+    border: 1px solid rgba(248, 113, 113, 0.35);
+    border-radius: 8px;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
