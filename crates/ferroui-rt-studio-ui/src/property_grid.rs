@@ -91,7 +91,8 @@ impl PropertyRow {
     /// cell host so repeated TreeDataGrid collapse/expand/scroll cycles never conflict.
     fn mount_editor(&self) -> Option<Ref<Control>> {
         let ctrl = self.editor.as_ref()?;
-        if let Some(prev) = self.cell_host.borrow_mut().take() {
+        let prev = self.cell_host.borrow_mut().take();
+        if let Some(prev) = prev {
             prev.set_child(None);
         }
         let host = Border::new();

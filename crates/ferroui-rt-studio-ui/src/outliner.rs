@@ -414,10 +414,10 @@ impl OutlinerPanel {
             sel.base()
                 .set_selected_index(IndexPath::from_indexes(&[0, geom_i, sel_idx as i32]));
         }
-        self.grid.set_source(Some(TreeDataGridSourceRef::new(
-            source.clone() as Rc<dyn ITreeDataGridSource>
-        )));
+        let grid_source = source.clone() as Rc<dyn ITreeDataGridSource>;
         *self.source.borrow_mut() = Some(source);
+        self.grid
+            .set_source(Some(TreeDataGridSourceRef::new(grid_source)));
         self.suppress_selection.set(false);
     }
 }

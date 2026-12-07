@@ -89,6 +89,33 @@ struct StudioState {
     last_telemetry: Option<FrameTelemetry>,
 }
 
+/// RAII re-entrancy / programmatic-sync guard for `Cell<bool>` flags.
+struct CellBoolGuard<'a> {
+    flag: &'a Cell<bool>,
+    prev: bool,
+}
+
+impl<'a> CellBoolGuard<'a> {
+    fn enter(flag: &'a Cell<bool>) -> Self {
+        let prev = flag.replace(true);
+        Self { flag, prev }
+    }
+
+    fn try_enter(flag: &'a Cell<bool>) -> Option<Self> {
+        if flag.replace(true) {
+            None
+        } else {
+            Some(Self { flag, prev: false })
+        }
+    }
+}
+
+impl Drop for CellBoolGuard<'_> {
+    fn drop(&mut self) {
+        self.flag.set(self.prev);
+    }
+}
+
 /// Complete 3D DCC 3D Ray Tracing Studio shell.
 pub struct RayTracingStudio {
     root: Ref<Border>,
@@ -291,7 +318,9 @@ impl RayTracingStudio {
                 let sr = studio_ref.clone();
                 Rc::new(move |id| {
                     if let Some(studio) = sr.borrow().upgrade() {
-                        studio.state.borrow_mut().engine.document.select_node(id);
+                        if let Ok(mut st) = studio.state.try_borrow_mut() {
+                            st.engine.document.select_node(id);
+                        }
                         studio.sync_inspector_from_document();
                         studio.refresh_status_bar();
                     }
@@ -1457,31 +1486,33 @@ impl RayTracingStudio {
                 self.render_one_step(false);
             }
             StudioRibbonCommand::AddPrimitive(spec) => {
-                {
+                let id = {
                     let mut st = self.state.borrow_mut();
                     let id = st
                         .engine
                         .document
                         .add_primitive(spec, MaterialPreset::StudioClay);
-                    self.cmd_result_lbl.set_text(Some(&format!(
-                        "// Result: Created {} #{id}",
-                        spec.kind_name()
-                    )));
                     st.engine.sync_full_scene();
-                }
+                    id
+                };
+                self.cmd_result_lbl.set_text(Some(&format!(
+                    "// Result: Created {} #{id}",
+                    spec.kind_name()
+                )));
                 self.dock.focus_document(DOCK_ID_VIEWPORT_3D);
                 self.rebuild_outliner();
                 self.sync_inspector_from_document();
                 self.render_one_step(false);
             }
             StudioRibbonCommand::AddLight => {
-                {
+                let id = {
                     let mut st = self.state.borrow_mut();
                     let id = st.engine.document.add_light();
-                    self.cmd_result_lbl
-                        .set_text(Some(&format!("// Result: Created pointLight{id}")));
                     st.engine.sync_lookdev();
-                }
+                    id
+                };
+                self.cmd_result_lbl
+                    .set_text(Some(&format!("// Result: Created pointLight{id}")));
                 self.rebuild_outliner();
                 self.sync_inspector_from_document();
                 self.render_one_step(false);
@@ -2342,9 +2373,13 @@ impl RayTracingStudio {
             let s = Rc::downgrade(self);
             let cb = self.uifx_anim_cb.clone();
             cb.click(move |_, _| {
-                if let Some(studio) = s.upgrade() {
+                if let Some(studio) = s.upgrade()
+                    && !studio.syncing_controls.get()
+                {
                     let v = studio.uifx_anim_cb.is_checked().unwrap_or(true);
-                    studio.state.borrow_mut().ui_fx_params.animate_light = v;
+                    if let Ok(mut st) = studio.state.try_borrow_mut() {
+                        st.ui_fx_params.animate_light = v;
+                    }
                 }
             });
         }
@@ -2354,10 +2389,14 @@ impl RayTracingStudio {
                 let sl = $slider.clone();
                 let lb = $lbl.clone();
                 sl.value_changed(move |_, e| {
-                    if let Some(studio) = s.upgrade() {
+                    if let Some(studio) = s.upgrade()
+                        && !studio.syncing_controls.get()
+                    {
                         let v = e.new_value() as f32;
                         lb.set_text(Some(&format!("{v:.2}")));
-                        studio.state.borrow_mut().ui_fx_params.$field = v;
+                        if let Ok(mut st) = studio.state.try_borrow_mut() {
+                            st.ui_fx_params.$field = v;
+                        }
                         if studio.dock.is_uifx_document_active() {
                             studio.render_one_step(false);
                         }
@@ -2610,13 +2649,16 @@ impl RayTracingStudio {
     }
 
     fn scrub_timeline_to(&self, frame: f64) {
-        self.syncing_controls.set(true);
-        self.timeline_slider.set_range_value(frame);
-        self.timeline_frame_lbl
-            .set_text(Some(&format!("{frame:.2}")));
-        self.syncing_controls.set(false);
+        {
+            let _sync = CellBoolGuard::enter(&self.syncing_controls);
+            self.timeline_slider.set_range_value(frame);
+            self.timeline_frame_lbl
+                .set_text(Some(&format!("{frame:.2}")));
+        }
         let moved = {
-            let mut st = self.state.borrow_mut();
+            let Ok(mut st) = self.state.try_borrow_mut() else {
+                return;
+            };
             st.timeline_frame = frame;
             st.engine.set_realtime_time(((frame - 1.0) / 24.0) as f32)
         };
@@ -2640,35 +2682,41 @@ impl RayTracingStudio {
                     let ctrl =
                         mods.contains(KeyModifiers::CONTROL) || mods.contains(KeyModifiers::META);
 
-                    let mut st = studio.state.borrow_mut();
-                    // Authentic 3D DCC controls:
-                    //   Alt + LMB -> Tumble (Orbit)
-                    //   Alt + MMB / Shift + LMB / MMB -> Track (Pan)
-                    //   Alt + RMB / RMB -> Dolly (Zoom)
-                    //   Ctrl + LMB OR bare LMB with W/E/R tool -> Transform Manipulator
-                    //   Bare LMB in Select mode -> Orbit (convenient on trackpads) & Click to Pick
-                    let action = if pt.properties.is_middle_button_pressed
-                        || (shift && pt.properties.is_left_button_pressed)
+                    // Release mutable borrow BEFORE calling `e.pointer().capture(...)`,
+                    // which can synchronously fire `pointer_capture_lost_event`.
                     {
-                        DragAction::Pan
-                    } else if pt.properties.is_right_button_pressed {
-                        DragAction::Dolly
-                    } else if alt && pt.properties.is_left_button_pressed {
-                        DragAction::Orbit
-                    } else if ctrl
-                        || (st.active_tool != TransformTool::Select
-                            && pt.properties.is_left_button_pressed)
-                    {
-                        st.engine.document.push_undo();
-                        DragAction::TransformNode
-                    } else {
-                        DragAction::Orbit
-                    };
+                        let Ok(mut st) = studio.state.try_borrow_mut() else {
+                            return;
+                        };
+                        // Authentic 3D DCC controls:
+                        //   Alt + LMB -> Tumble (Orbit)
+                        //   Alt + MMB / Shift + LMB / MMB -> Track (Pan)
+                        //   Alt + RMB / RMB -> Dolly (Zoom)
+                        //   Ctrl + LMB OR bare LMB with W/E/R tool -> Transform Manipulator
+                        //   Bare LMB in Select mode -> Orbit (convenient on trackpads) & Click to Pick
+                        let action = if pt.properties.is_middle_button_pressed
+                            || (shift && pt.properties.is_left_button_pressed)
+                        {
+                            DragAction::Pan
+                        } else if pt.properties.is_right_button_pressed {
+                            DragAction::Dolly
+                        } else if alt && pt.properties.is_left_button_pressed {
+                            DragAction::Orbit
+                        } else if ctrl
+                            || (st.active_tool != TransformTool::Select
+                                && pt.properties.is_left_button_pressed)
+                        {
+                            st.engine.document.push_undo();
+                            DragAction::TransformNode
+                        } else {
+                            DragAction::Orbit
+                        };
 
-                    st.drag_action = action;
-                    st.press_pos = Some((pt.position.x, pt.position.y));
-                    st.last_pointer = Some((pt.position.x, pt.position.y));
-                    st.drag_moved = false;
+                        st.drag_action = action;
+                        st.press_pos = Some((pt.position.x, pt.position.y));
+                        st.last_pointer = Some((pt.position.x, pt.position.y));
+                        st.drag_moved = false;
+                    }
                     let target: Ref<InputElement> = studio.viewport_3d_stage.clone().upcast();
                     e.pointer().capture(Some(&target));
                     e.set_handled(true);
@@ -2686,7 +2734,9 @@ impl RayTracingStudio {
                     let bounds = studio.viewport_3d_stage.bounds();
 
                     let (need_render, need_sync_inspector) = {
-                        let mut st = studio.state.borrow_mut();
+                        let Ok(mut st) = studio.state.try_borrow_mut() else {
+                            return;
+                        };
                         if st.drag_action == DragAction::None {
                             return;
                         }
@@ -2783,7 +2833,10 @@ impl RayTracingStudio {
                     let mods = e.key_modifiers();
 
                     let was_click = {
-                        let mut st = studio.state.borrow_mut();
+                        let Ok(mut st) = studio.state.try_borrow_mut() else {
+                            e.pointer().capture(None);
+                            return;
+                        };
                         let click = st.drag_action != DragAction::None && !st.drag_moved;
                         st.drag_action = DragAction::None;
                         st.press_pos = None;
@@ -2810,8 +2863,9 @@ impl RayTracingStudio {
             stage.add_handler(
                 InputElement::pointer_capture_lost_event(),
                 move |_, _: &PointerCaptureLostEventArgs| {
-                    if let Some(studio) = s.upgrade() {
-                        let mut st = studio.state.borrow_mut();
+                    if let Some(studio) = s.upgrade()
+                        && let Ok(mut st) = studio.state.try_borrow_mut()
+                    {
                         st.drag_action = DragAction::None;
                         st.press_pos = None;
                         st.last_pointer = None;
@@ -2829,7 +2883,9 @@ impl RayTracingStudio {
                         let dy = e.delta().y as f32;
                         if dy.abs() > 0.001 {
                             {
-                                let mut st = studio.state.borrow_mut();
+                                let Ok(mut st) = studio.state.try_borrow_mut() else {
+                                    return;
+                                };
                                 st.engine.camera.dolly_wheel(dy);
                                 st.engine.sync_camera();
                                 st.interactive_cooldown = 4;
@@ -2856,11 +2912,21 @@ impl RayTracingStudio {
                 if bounds.width > 10.0 && bounds.height > 10.0 {
                     let u = (pt.position.x / bounds.width).clamp(0.0, 1.0) as f32;
                     let v = (pt.position.y / bounds.height).clamp(0.0, 1.0) as f32;
-                    {
-                        let mut st = studio.state.borrow_mut();
+                    // Drop the mutable borrow BEFORE updating the checkbox so synchronous
+                    // UI events can never re-enter `studio.state`.
+                    let turned_off_anim = {
+                        let Ok(mut st) = studio.state.try_borrow_mut() else {
+                            return;
+                        };
                         st.ui_fx_params.pointer_x = u;
                         st.ui_fx_params.pointer_y = v;
+                        let was_anim = st.ui_fx_params.animate_light;
                         st.ui_fx_params.animate_light = false;
+                        was_anim
+                    };
+                    if turned_off_anim {
+                        let _sync = CellBoolGuard::enter(&studio.syncing_controls);
+                        studio.uifx_anim_cb.set_is_checked(Some(false));
                     }
                     studio.render_one_step(false);
                 }
@@ -2950,14 +3016,16 @@ impl RayTracingStudio {
                 self.sync_inspector_from_document();
                 self.render_one_step(false);
             } else {
-                self.state
-                    .borrow_mut()
-                    .engine
-                    .document
-                    .select_node(pick.node_id);
-                if let Some(n) = self.state.borrow().engine.document.selected_node() {
+                let selected_name = {
+                    let Ok(mut st) = self.state.try_borrow_mut() else {
+                        return;
+                    };
+                    st.engine.document.select_node(pick.node_id);
+                    st.engine.document.selected_node().map(|n| n.name.clone())
+                };
+                if let Some(name) = selected_name {
                     self.cmd_result_lbl
-                        .set_text(Some(&format!("// Result: select -r {}", n.name)));
+                        .set_text(Some(&format!("// Result: select -r {name}")));
                 }
                 self.rebuild_outliner();
                 self.sync_inspector_from_document();
@@ -2967,15 +3035,39 @@ impl RayTracingStudio {
     }
 
     fn rebuild_outliner(&self) {
-        let st = self.state.borrow();
-        self.outliner.rebuild(&st.engine.document);
+        // Clone the document and drop `self.state` borrow BEFORE mutating `TreeDataGrid`,
+        // preventing any synchronous `selection_changed` callback from re-entering `self.state`.
+        let Ok(doc) = self.state.try_borrow().map(|st| st.engine.document.clone()) else {
+            return;
+        };
+        self.outliner.rebuild(&doc);
     }
 
     fn sync_inspector_from_document(&self) {
-        self.syncing_controls.set(true);
-        let st = self.state.borrow();
+        // Snapshot all values and release `self.state` BEFORE updating any sliders/checkboxes.
+        let (selected_node, sky, first_light, cfg, fov, aperture, focus, ui_fx_anim) = {
+            let Ok(st) = self.state.try_borrow() else {
+                return;
+            };
+            (
+                st.engine.document.selected_node().cloned(),
+                st.engine.document.sky,
+                st.engine
+                    .document
+                    .lights
+                    .first()
+                    .map(|l| (l.light.intensity, l.light.position[1])),
+                st.config,
+                st.engine.camera.fov_y_degrees,
+                st.engine.camera.aperture,
+                st.engine.camera.focus_distance,
+                st.ui_fx_params.animate_light,
+            )
+        };
 
-        if let Some(n) = st.engine.document.selected_node() {
+        let _sync = CellBoolGuard::enter(&self.syncing_controls);
+
+        if let Some(n) = &selected_node {
             self.cb_node_header.set_text(Some(&n.name));
             self.cb_visible_cb.set_is_checked(Some(n.visible));
             self.cb_smooth_cb
@@ -3055,7 +3147,6 @@ impl RayTracingStudio {
         }
 
         // Sky & Light controls
-        let sky = st.engine.document.sky;
         self.sun_elev_sl
             .set_range_value(sky.sun_elevation_deg as f64);
         self.sun_elev_lbl
@@ -3074,226 +3165,261 @@ impl RayTracingStudio {
             .set_range_value(sky.ambient_intensity as f64);
         self.amb_int_lbl
             .set_text(Some(&format!("{:.2}", sky.ambient_intensity)));
-        if let Some(l) = st.engine.document.lights.first() {
-            self.pt_int_sl.set_range_value(l.light.intensity as f64);
-            self.pt_int_lbl
-                .set_text(Some(&format!("{:.1}", l.light.intensity)));
-            self.pt_y_sl.set_range_value(l.light.position[1] as f64);
-            self.pt_y_lbl
-                .set_text(Some(&format!("{:.1}", l.light.position[1])));
+        if let Some((intensity, pos_y)) = first_light {
+            self.pt_int_sl.set_range_value(intensity as f64);
+            self.pt_int_lbl.set_text(Some(&format!("{intensity:.1}")));
+            self.pt_y_sl.set_range_value(pos_y as f64);
+            self.pt_y_lbl.set_text(Some(&format!("{pos_y:.1}")));
         }
+        self.uifx_anim_cb.set_is_checked(Some(ui_fx_anim));
 
         // Render Settings sync
-        self.bounces_sl
-            .set_range_value(st.config.max_bounces as f64);
+        self.bounces_sl.set_range_value(cfg.max_bounces as f64);
         self.bounces_lbl
-            .set_text(Some(&format!("{}", st.config.max_bounces)));
-        self.spp_sl
-            .set_range_value(st.config.samples_per_frame as f64);
+            .set_text(Some(&format!("{}", cfg.max_bounces)));
+        self.spp_sl.set_range_value(cfg.samples_per_frame as f64);
         self.spp_lbl
-            .set_text(Some(&format!("{}", st.config.samples_per_frame)));
-        self.target_spp_sl
-            .set_range_value(st.config.target_spp as f64);
+            .set_text(Some(&format!("{}", cfg.samples_per_frame)));
+        self.target_spp_sl.set_range_value(cfg.target_spp as f64);
         self.target_spp_lbl
-            .set_text(Some(&format!("{}", st.config.target_spp)));
-        self.exposure_sl.set_range_value(st.config.exposure as f64);
+            .set_text(Some(&format!("{}", cfg.target_spp)));
+        self.exposure_sl.set_range_value(cfg.exposure as f64);
         self.exposure_lbl
-            .set_text(Some(&format!("{:.2}", st.config.exposure)));
-        self.fov_sl
-            .set_range_value(st.engine.camera.fov_y_degrees as f64);
-        self.fov_lbl
-            .set_text(Some(&format!("{:.0}°", st.engine.camera.fov_y_degrees)));
-        self.aperture_sl
-            .set_range_value(st.engine.camera.aperture as f64);
-        self.aperture_lbl
-            .set_text(Some(&format!("{:.3}", st.engine.camera.aperture)));
-        self.focus_sl
-            .set_range_value(st.engine.camera.focus_distance as f64);
-        self.focus_lbl
-            .set_text(Some(&format!("{:.1}", st.engine.camera.focus_distance)));
+            .set_text(Some(&format!("{:.2}", cfg.exposure)));
+        self.fov_sl.set_range_value(fov as f64);
+        self.fov_lbl.set_text(Some(&format!("{fov:.0}°")));
+        self.aperture_sl.set_range_value(aperture as f64);
+        self.aperture_lbl.set_text(Some(&format!("{aperture:.3}")));
+        self.focus_sl.set_range_value(focus as f64);
+        self.focus_lbl.set_text(Some(&format!("{focus:.1}")));
         self.ipr_scale_sl
-            .set_range_value(st.config.interactive_scale as f64);
-        self.ipr_scale_lbl.set_text(Some(&format!(
-            "{:.0}%",
-            st.config.interactive_scale * 100.0
-        )));
-        self.accum_cb
-            .set_is_checked(Some(st.config.enable_accumulation));
-        self.shadows_cb
-            .set_is_checked(Some(st.config.enable_shadows));
+            .set_range_value(cfg.interactive_scale as f64);
+        self.ipr_scale_lbl
+            .set_text(Some(&format!("{:.0}%", cfg.interactive_scale * 100.0)));
+        self.accum_cb.set_is_checked(Some(cfg.enable_accumulation));
+        self.shadows_cb.set_is_checked(Some(cfg.enable_shadows));
         self.reflections_cb
-            .set_is_checked(Some(st.config.enable_reflections));
+            .set_is_checked(Some(cfg.enable_reflections));
         self.ao_cb
-            .set_is_checked(Some(st.config.enable_ambient_occlusion));
-
-        self.syncing_controls.set(false);
+            .set_is_checked(Some(cfg.enable_ambient_occlusion));
     }
 
     fn refresh_chrome_states(&self) {
-        let st = self.state.borrow();
+        // Snapshot chrome state and drop `self.state` BEFORE touching any Ribbon/Button widgets.
+        let (
+            active_tool,
+            view_label,
+            display_quality,
+            ipr_scaling,
+            auto_orbit,
+            realtime_playing,
+            paused,
+            cur_preset,
+            tier_support,
+            backend_preference,
+            width,
+            height,
+            tone_mapping,
+            cur_fx,
+        ) = {
+            let Ok(st) = self.state.try_borrow() else {
+                return;
+            };
+            let tier_support: Vec<(RayTracingBackendPreference, bool)> = self
+                .tier_buttons
+                .iter()
+                .map(|(pref, _)| (*pref, st.engine.supports_preference(*pref)))
+                .collect();
+            (
+                st.active_tool,
+                st.engine.camera.view_label,
+                st.display_quality,
+                st.config.interactive_ipr_scaling,
+                st.auto_orbit,
+                st.realtime_playing,
+                st.paused,
+                st.engine.current_preset(),
+                tier_support,
+                st.config.backend_preference,
+                st.config.width,
+                st.config.height,
+                st.config.tone_mapping,
+                st.ui_fx_params.mode,
+            )
+        };
 
-        // Sync Left Tool Box & Ribbon Tool Toggles
-        for (tool, btn) in &self.toolbox_buttons {
-            btn.set_background(Some(brush(if *tool == st.active_tool {
-                STUDIO_ACCENT
-            } else {
-                STUDIO_BTN_IDLE
-            })));
-        }
-        for (tool, t) in &self.ribbon_bar.tool_toggles {
-            t.set_is_checked(Some(*tool == st.active_tool));
-        }
+        {
+            let _sync = CellBoolGuard::enter(&self.syncing_controls);
 
-        // Sync Camera Preset toggles & Viewport camera pill
-        self.vp_hud_cam_text
-            .set_text(Some(st.engine.camera.view_label.label()));
-        for (v, t) in &self.ribbon_bar.view_toggles {
-            t.set_is_checked(Some(*v == st.engine.camera.view_label));
-        }
+            // Sync Left Tool Box & Ribbon Tool Toggles
+            for (tool, btn) in &self.toolbox_buttons {
+                btn.set_background(Some(brush(if *tool == active_tool {
+                    STUDIO_ACCENT
+                } else {
+                    STUDIO_BTN_IDLE
+                })));
+            }
+            for (tool, t) in &self.ribbon_bar.tool_toggles {
+                t.set_is_checked(Some(*tool == active_tool));
+            }
 
-        // Sync Viewport Shading Quality buttons
-        for (q, btn) in &self.quality_buttons {
-            btn.set_background(Some(brush(if *q == st.display_quality {
-                STUDIO_ACCENT
-            } else {
-                STUDIO_BTN_IDLE
-            })));
-        }
+            // Sync Camera Preset toggles & Viewport camera pill
+            self.vp_hud_cam_text.set_text(Some(view_label.label()));
+            for (v, t) in &self.ribbon_bar.view_toggles {
+                t.set_is_checked(Some(*v == view_label));
+            }
 
-        // Sync IPR / Turntable / Playback toggles
-        self.vp_ipr_btn
-            .set_content(Some(boxed_text(if st.config.interactive_ipr_scaling {
+            // Sync Viewport Shading Quality buttons
+            for (q, btn) in &self.quality_buttons {
+                btn.set_background(Some(brush(if *q == display_quality {
+                    STUDIO_ACCENT
+                } else {
+                    STUDIO_BTN_IDLE
+                })));
+            }
+
+            // Sync IPR / Turntable / Playback toggles
+            self.vp_ipr_btn.set_content(Some(boxed_text(if ipr_scaling {
                 "IPR: On"
             } else {
                 "IPR: Off"
             })));
-        self.vp_ipr_btn
-            .set_background(Some(brush(if st.config.interactive_ipr_scaling {
+            self.vp_ipr_btn.set_background(Some(brush(if ipr_scaling {
                 STUDIO_ACCENT
             } else {
                 STUDIO_BTN_IDLE
             })));
-        self.vp_turntable_btn
-            .set_background(Some(brush(if st.auto_orbit {
-                STUDIO_ACCENT
-            } else {
-                STUDIO_BTN_IDLE
-            })));
-        self.ribbon_bar
-            .ipr_toggle
-            .set_is_checked(Some(st.config.interactive_ipr_scaling));
-        self.ribbon_bar
-            .turntable_toggle
-            .set_is_checked(Some(st.auto_orbit));
-        self.ribbon_bar
-            .play_toggle
-            .set_is_checked(Some(st.realtime_playing));
-        self.ribbon_bar.pause_toggle.set_is_checked(Some(st.paused));
-        self.timeline_play_btn
-            .set_content(Some(boxed_text(if st.realtime_playing {
-                "■ Stop"
-            } else {
-                "▶ Play"
-            })));
-        self.timeline_play_btn
-            .set_background(Some(brush(if st.realtime_playing {
-                STUDIO_LIVE_GREEN
-            } else {
-                STUDIO_BTN_IDLE
-            })));
+            self.vp_turntable_btn
+                .set_background(Some(brush(if auto_orbit {
+                    STUDIO_ACCENT
+                } else {
+                    STUDIO_BTN_IDLE
+                })));
+            self.ribbon_bar.ipr_toggle.set_is_checked(Some(ipr_scaling));
+            self.ribbon_bar
+                .turntable_toggle
+                .set_is_checked(Some(auto_orbit));
+            self.ribbon_bar
+                .play_toggle
+                .set_is_checked(Some(realtime_playing));
+            self.ribbon_bar.pause_toggle.set_is_checked(Some(paused));
+            self.timeline_play_btn
+                .set_content(Some(boxed_text(if realtime_playing {
+                    "■ Stop"
+                } else {
+                    "▶ Play"
+                })));
+            self.timeline_play_btn
+                .set_background(Some(brush(if realtime_playing {
+                    STUDIO_LIVE_GREEN
+                } else {
+                    STUDIO_BTN_IDLE
+                })));
 
-        // Sync Content Browser scene highlight
-        let cur_preset = st.engine.current_preset();
-        for (preset, btn) in &self.scene_browser_buttons {
-            btn.set_background(Some(brush(if *preset == cur_preset {
-                STUDIO_ACCENT
-            } else {
-                STUDIO_PANEL_ALT
-            })));
+            // Sync Content Browser scene highlight
+            for (preset, btn) in &self.scene_browser_buttons {
+                btn.set_background(Some(brush(if *preset == cur_preset {
+                    STUDIO_ACCENT
+                } else {
+                    STUDIO_PANEL_ALT
+                })));
+            }
+
+            // Sync Render Settings tier / resolution / tone buttons & Ribbon toggles
+            let is_supported = |p: RayTracingBackendPreference| {
+                tier_support
+                    .iter()
+                    .find(|(k, _)| *k == p)
+                    .map(|(_, s)| *s)
+                    .unwrap_or(true)
+            };
+            for (pref, btn) in &self.tier_buttons {
+                let sup = is_supported(*pref);
+                let active = backend_preference == *pref;
+                btn.set_is_enabled(sup);
+                btn.set_background(Some(brush(if active {
+                    STUDIO_ACCENT
+                } else if sup {
+                    STUDIO_BTN_IDLE
+                } else {
+                    STUDIO_BTN_DISABLED
+                })));
+            }
+            for (pref, t) in &self.ribbon_bar.tier_toggles {
+                t.set_is_enabled(is_supported(*pref));
+                t.set_is_checked(Some(backend_preference == *pref));
+            }
+            for (w, h, btn) in &self.res_buttons {
+                let active = width == *w && height == *h;
+                btn.set_background(Some(brush(if active {
+                    STUDIO_ACCENT
+                } else {
+                    STUDIO_BTN_IDLE
+                })));
+            }
+            for (w, h, t) in &self.ribbon_bar.res_toggles {
+                t.set_is_checked(Some(width == *w && height == *h));
+            }
+            for (tm, btn) in &self.tone_buttons {
+                btn.set_background(Some(brush(if tone_mapping == *tm {
+                    STUDIO_ACCENT
+                } else {
+                    STUDIO_BTN_IDLE
+                })));
+            }
+            for (tm, t) in &self.ribbon_bar.tone_toggles {
+                t.set_is_checked(Some(tone_mapping == *tm));
+            }
+
+            // Sync UI RT Effects mode highlights
+            for (m, btn) in &self.uifx_mode_buttons {
+                btn.set_background(Some(brush(if *m == cur_fx {
+                    STUDIO_ACCENT
+                } else {
+                    STUDIO_BTN_IDLE
+                })));
+            }
+            for (m, t) in &self.ribbon_bar.uifx_toggles {
+                t.set_is_checked(Some(*m == cur_fx));
+            }
+
+            self.vp_hud_top_text.set_text(Some(&format!(
+                "{} · Alt+LMB Tumble · MMB Track · RMB Dolly",
+                active_tool.label()
+            )));
         }
 
-        // Sync Render Settings tier / resolution / tone buttons & Ribbon toggles
-        for (pref, btn) in &self.tier_buttons {
-            let sup = st.engine.supports_preference(*pref);
-            let active = st.config.backend_preference == *pref;
-            btn.set_is_enabled(sup);
-            btn.set_background(Some(brush(if active {
-                STUDIO_ACCENT
-            } else if sup {
-                STUDIO_BTN_IDLE
-            } else {
-                STUDIO_BTN_DISABLED
-            })));
-        }
-        for (pref, t) in &self.ribbon_bar.tier_toggles {
-            t.set_is_enabled(st.engine.supports_preference(*pref));
-            t.set_is_checked(Some(st.config.backend_preference == *pref));
-        }
-        for (w, h, btn) in &self.res_buttons {
-            let active = st.config.width == *w && st.config.height == *h;
-            btn.set_background(Some(brush(if active {
-                STUDIO_ACCENT
-            } else {
-                STUDIO_BTN_IDLE
-            })));
-        }
-        for (w, h, t) in &self.ribbon_bar.res_toggles {
-            t.set_is_checked(Some(st.config.width == *w && st.config.height == *h));
-        }
-        for (tm, btn) in &self.tone_buttons {
-            btn.set_background(Some(brush(if st.config.tone_mapping == *tm {
-                STUDIO_ACCENT
-            } else {
-                STUDIO_BTN_IDLE
-            })));
-        }
-        for (tm, t) in &self.ribbon_bar.tone_toggles {
-            t.set_is_checked(Some(st.config.tone_mapping == *tm));
-        }
-
-        // Sync UI RT Effects mode highlights
-        let cur_fx = st.ui_fx_params.mode;
-        for (m, btn) in &self.uifx_mode_buttons {
-            btn.set_background(Some(brush(if *m == cur_fx {
-                STUDIO_ACCENT
-            } else {
-                STUDIO_BTN_IDLE
-            })));
-        }
-        for (m, t) in &self.ribbon_bar.uifx_toggles {
-            t.set_is_checked(Some(*m == cur_fx));
-        }
-
-        self.vp_hud_top_text.set_text(Some(&format!(
-            "{} · Alt+LMB Tumble · MMB Track · RMB Dolly",
-            st.active_tool.label()
-        )));
-
-        drop(st);
         self.refresh_status_bar();
     }
 
     fn refresh_status_bar(&self) {
-        let st = self.state.borrow();
-        if let Some(n) = st.engine.document.selected_node() {
-            self.status_selected_text.set_text(Some(&format!(
-                "{} ({:+.1}, {:+.1}, {:+.1})",
-                n.name,
-                n.transform.translation[0],
-                n.transform.translation[1],
-                n.transform.translation[2],
-            )));
-        } else {
-            self.status_selected_text.set_text(Some("Selected: None"));
-        }
-        let c = st.engine.camera;
-        self.status_camera_text.set_text(Some(&format!(
-            "Yaw {:+.0}° · Pitch {:+.0}° · D {:.1} · FOV {:.0}°",
-            c.yaw.to_degrees(),
-            c.pitch.to_degrees(),
-            c.distance,
-            c.fov_y_degrees,
-        )));
+        let (sel_txt, cam_txt) = {
+            let Ok(st) = self.state.try_borrow() else {
+                return;
+            };
+            let sel = if let Some(n) = st.engine.document.selected_node() {
+                format!(
+                    "{} ({:+.1}, {:+.1}, {:+.1})",
+                    n.name,
+                    n.transform.translation[0],
+                    n.transform.translation[1],
+                    n.transform.translation[2],
+                )
+            } else {
+                "Selected: None".to_owned()
+            };
+            let c = st.engine.camera;
+            let cam = format!(
+                "Yaw {:+.0}° · Pitch {:+.0}° · D {:.1} · FOV {:.0}°",
+                c.yaw.to_degrees(),
+                c.pitch.to_degrees(),
+                c.distance,
+                c.fov_y_degrees,
+            );
+            (sel, cam)
+        };
+        self.status_selected_text.set_text(Some(&sel_txt));
+        self.status_camera_text.set_text(Some(&cam_txt));
     }
 
     fn start_render_loop(self: &Rc<Self>) {
@@ -3315,7 +3441,9 @@ impl RayTracingStudio {
         }
         let is_uifx = self.dock.is_uifx_document_active();
         let (should_step, interactive, new_frame) = {
-            let mut st = self.state.borrow_mut();
+            let Ok(mut st) = self.state.try_borrow_mut() else {
+                return;
+            };
             if st.paused {
                 (false, false, None)
             } else if is_uifx {
@@ -3351,10 +3479,9 @@ impl RayTracingStudio {
         };
 
         if let Some(f) = new_frame {
-            self.syncing_controls.set(true);
+            let _sync = CellBoolGuard::enter(&self.syncing_controls);
             self.timeline_slider.set_range_value(f);
             self.timeline_frame_lbl.set_text(Some(&format!("{f:.2}")));
-            self.syncing_controls.set(false);
         }
 
         if should_step {
@@ -3363,23 +3490,27 @@ impl RayTracingStudio {
     }
 
     pub fn render_one_step(&self, interactive: bool) {
-        if self.tick_guard.replace(true) {
+        let Some(_guard) = CellBoolGuard::try_enter(&self.tick_guard) else {
             return;
-        }
+        };
 
         if self.dock.is_uifx_document_active() {
             let res = {
-                let mut st = self.state.borrow_mut();
+                let Ok(mut st) = self.state.try_borrow_mut() else {
+                    return;
+                };
                 let params = st.ui_fx_params;
                 st.ui_fx_engine.render(&params)
             };
             if let Ok((rgba, report)) = res {
-                self.presenter_uifx.borrow_mut().present(
-                    &self.viewport_uifx_image,
-                    report.width,
-                    report.height,
-                    &rgba,
-                );
+                if let Ok(mut presenter) = self.presenter_uifx.try_borrow_mut() {
+                    presenter.present(
+                        &self.viewport_uifx_image,
+                        report.width,
+                        report.height,
+                        &rgba,
+                    );
+                }
                 self.tier_badge
                     .set_background(Some(brush(STUDIO_BADGE_PURPLE)));
                 self.tier_badge_text.set_text(Some("UI Ray Tracing"));
@@ -3391,12 +3522,13 @@ impl RayTracingStudio {
                 self.status_adapter_text
                     .set_text(Some(&report.backend_label));
             }
-            self.tick_guard.set(false);
             return;
         }
 
         let res = {
-            let mut st = self.state.borrow_mut();
+            let Ok(mut st) = self.state.try_borrow_mut() else {
+                return;
+            };
             let cfg = st.config;
             st.engine.render_frame(&cfg, interactive)
         };
@@ -3404,33 +3536,39 @@ impl RayTracingStudio {
         if let Ok((rgba, report)) = res {
             let tier_changed = self
                 .state
-                .borrow()
-                .last_telemetry
-                .as_ref()
-                .is_none_or(|prev| prev.active_tier != report.active_tier);
-            self.presenter_3d.borrow_mut().present(
-                &self.viewport_3d_image,
-                report.width,
-                report.height,
-                &rgba,
-            );
+                .try_borrow()
+                .ok()
+                .map(|st| {
+                    st.last_telemetry
+                        .as_ref()
+                        .is_none_or(|prev| prev.active_tier != report.active_tier)
+                })
+                .unwrap_or(false);
+            if let Ok(mut presenter) = self.presenter_3d.try_borrow_mut() {
+                presenter.present(&self.viewport_3d_image, report.width, report.height, &rgba);
+            }
             self.update_3d_hud(&report);
-            self.state.borrow_mut().last_telemetry = Some(report);
+            if let Ok(mut st) = self.state.try_borrow_mut() {
+                st.last_telemetry = Some(report);
+            }
             if tier_changed {
                 self.refresh_chrome_states();
             }
         }
-
-        self.tick_guard.set(false);
     }
 
     fn update_3d_hud(&self, report: &FrameTelemetry) {
+        let (target_spp, caps) = {
+            let Ok(st) = self.state.try_borrow() else {
+                return;
+            };
+            (st.config.target_spp, st.engine.parity_summary())
+        };
         self.tier_badge
             .set_background(Some(brush(tier_badge_color(report.active_tier))));
         self.tier_badge_text
             .set_text(Some(report.active_tier.display_name()));
 
-        let target_spp = self.state.borrow().config.target_spp;
         let tag = if report.interactive_preview {
             " · IPR"
         } else if report.converged {
@@ -3454,9 +3592,7 @@ impl RayTracingStudio {
             "{} · {}",
             report.adapter_name, report.backend_label
         )));
-        let st = self.state.borrow();
-        self.caps_text.set_text(Some(&st.engine.parity_summary()));
-        drop(st);
+        self.caps_text.set_text(Some(&caps));
         self.refresh_status_bar();
     }
 }

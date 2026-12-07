@@ -71,7 +71,8 @@ impl ITemplateWithParam<Option<BoxedValue>, Option<Ref<Control>>> for StudioDock
     fn build(&self, data: &Option<BoxedValue>) -> Option<Ref<Control>> {
         let id = Self::resolve_id(data.as_ref()?)?;
         if let Some(ctrl) = self.views.get(&id) {
-            if let Some(prev) = self.hosts.borrow_mut().remove(&id) {
+            let prev = self.hosts.borrow_mut().remove(&id);
+            if let Some(prev) = prev {
                 prev.set_child(None);
             }
             let host = Border::new();
