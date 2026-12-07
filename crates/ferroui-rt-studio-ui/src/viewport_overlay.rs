@@ -654,20 +654,30 @@ impl StudioViewportChrome {
 
         match tool {
             TransformTool::Select => {
-                // Crisp cyan/steel-blue selection corner reticle around projected object center
+                // Crisp cyan/steel-blue selection corner reticle built from filled Rectangles
                 let r = 18.0;
+                let arm = 6.0;
+                let t = 1.6;
                 let c_br = brush(Color::from_argb(0xDD, 0x78, 0xC8, 0xF0));
                 for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
-                    let h = Line::new();
-                    h.set_stroke(Some(c_br.clone()));
-                    h.set_stroke_thickness(1.6);
-                    h.set_start_point(Point::new(ox + dx * r, oy + dy * r));
-                    h.set_end_point(Point::new(ox + dx * (r - 6.0), oy + dy * r));
-                    let v = Line::new();
-                    v.set_stroke(Some(c_br.clone()));
-                    v.set_stroke_thickness(1.6);
-                    v.set_start_point(Point::new(ox + dx * r, oy + dy * r));
-                    v.set_end_point(Point::new(ox + dx * r, oy + dy * (r - 6.0)));
+                    let h = Rectangle::new();
+                    h.set_width(arm);
+                    h.set_height(t);
+                    h.set_fill(Some(c_br.clone()));
+                    let hx = if dx < 0.0 { ox - r } else { ox + r - arm };
+                    let hy = if dy < 0.0 { oy - r } else { oy + r - t };
+                    Canvas::set_left(&h, hx);
+                    Canvas::set_top(&h, hy);
+
+                    let v = Rectangle::new();
+                    v.set_width(t);
+                    v.set_height(arm);
+                    v.set_fill(Some(c_br.clone()));
+                    let vx = if dx < 0.0 { ox - r } else { ox + r - t };
+                    let vy = if dy < 0.0 { oy - r } else { oy + r - arm };
+                    Canvas::set_left(&v, vx);
+                    Canvas::set_top(&v, vy);
+
                     self.gizmo_canvas.children().add(h);
                     self.gizmo_canvas.children().add(v);
                 }

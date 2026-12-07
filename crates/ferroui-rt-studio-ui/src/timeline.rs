@@ -14,9 +14,9 @@ use ferroui_base::input::{
 };
 use ferroui_base::layout::{HorizontalAlignment, VerticalAlignment};
 use ferroui_base::media::{Color, FontWeight};
-use ferroui_base::{CornerRadius, Point, Ref, Thickness};
+use ferroui_base::{CornerRadius, Ref, Thickness};
 use ferroui_controls::primitives::ToggleButton;
-use ferroui_controls::shapes::{Line, Rectangle};
+use ferroui_controls::shapes::Rectangle;
 use ferroui_controls::{
     Border, Button, Canvas, ColumnDefinition, Control, Grid, GridLength, StackPanel, TextBlock,
 };
@@ -115,7 +115,6 @@ impl StudioTimelineBar {
         ruler_host.set_background(Some(brush(STUDIO_INPUT_BG)));
         ruler_host.set_border_brush(Some(brush(STUDIO_BORDER_STRONG)));
         ruler_host.set_border_thickness(Thickness::uniform(1.0));
-        ruler_host.set_corner_radius(CornerRadius::uniform(2.0));
         ruler_host.set_clip_to_bounds(true);
         ruler_host.set_child(Some(ruler_layer.upcast::<Control>()));
         Grid::set_column(&ruler_host, 0);
@@ -414,22 +413,24 @@ impl StudioTimelineBar {
         let major_brush = brush(Color::from_rgb(0x6E, 0x74, 0x7C));
         let key_brush = brush(STUDIO_KEYED);
 
-        // Draw ticks across frames 1..=120 (minor ticks every 2 frames, major ticks + labels every 10 frames)
+        // Draw crisp 1px filled Rectangle ticks across frames 1..=120
+        // (major ticks + labels every 10 frames, minor ticks every 2 frames)
         for frame in 1..=120 {
             let is_major = frame == 1 || frame % 10 == 0;
             if !is_major && frame % 2 != 0 {
                 continue;
             }
             let x = self.x_from_frame(frame as f64, w);
-            let tick = Line::new();
-            tick.set_stroke(Some(if is_major {
+            let tick = Rectangle::new();
+            tick.set_width(1.0);
+            tick.set_height(if is_major { 13.0 } else { 8.0 });
+            tick.set_fill(Some(if is_major {
                 major_brush.clone()
             } else {
                 minor_brush.clone()
             }));
-            tick.set_stroke_thickness(1.0);
-            tick.set_start_point(Point::new(x, if is_major { 12.0 } else { 17.0 }));
-            tick.set_end_point(Point::new(x, 25.0));
+            Canvas::set_left(&tick, x.round());
+            Canvas::set_top(&tick, if is_major { 12.0 } else { 17.0 });
             self.ruler_canvas.children().add(tick);
 
             if is_major {
