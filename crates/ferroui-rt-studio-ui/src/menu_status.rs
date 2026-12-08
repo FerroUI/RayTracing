@@ -7,8 +7,8 @@
 
 use crate::dock_layout::{
     DOCK_ID_ATTRIBUTE_EDITOR, DOCK_ID_CHANNEL_BOX, DOCK_ID_CONTENT_BROWSER, DOCK_ID_OUTLINER,
-    DOCK_ID_RENDER_SETTINGS, DOCK_ID_VIEWPORT_3D, DOCK_ID_VIEWPORT_NANITE, DOCK_ID_VIEWPORT_UIFX,
-    StudioWorkspacePreset,
+    DOCK_ID_RENDER_SETTINGS, DOCK_ID_VIEWPORT_3D, DOCK_ID_VIEWPORT_NANITE, DOCK_ID_VIEWPORT_OBJ,
+    DOCK_ID_VIEWPORT_UIFX, StudioWorkspacePreset,
 };
 use crate::ribbon::StudioRibbonCommand;
 use ferroui_base::layout::VerticalAlignment;
@@ -19,6 +19,7 @@ use ferroui_controls::{
     Border, ColumnDefinition, ComboBox, Control, Grid, GridLength, Menu, MenuItem, Separator,
 };
 use ferroui_nanite::{NanitePresetScene, NaniteVisualizationMode};
+use ferroui_obj::{ObjRenderMode, ObjSamplePreset};
 use ferroui_rt_core::{
     CameraPresetView, LightingPreset, MaterialPreset, PrimitiveSpec, StudioPresetScene,
     TransformTool,
@@ -122,6 +123,14 @@ impl StudioHeaderBars {
             );
         }
         add_item(&m_file, m_open);
+        add_item(
+            &m_file,
+            menu_action(
+                "Import Wavefront OBJ (.obj)...",
+                StudioRibbonCommand::ImportObjFileDialog,
+                &dispatch,
+            ),
+        );
         add_sep(&m_file);
         add_item(
             &m_file,
@@ -358,6 +367,14 @@ impl StudioHeaderBars {
         add_item(
             &m_windows,
             menu_action(
+                "Wavefront OBJ (wgpu PBR)",
+                StudioRibbonCommand::FocusViewportDoc(DOCK_ID_VIEWPORT_OBJ.to_owned()),
+                &dispatch,
+            ),
+        );
+        add_item(
+            &m_windows,
+            menu_action(
                 "Nanite 100M+ Virtual Geometry",
                 StudioRibbonCommand::FocusViewportDoc(DOCK_ID_VIEWPORT_NANITE.to_owned()),
                 &dispatch,
@@ -532,6 +549,55 @@ impl StudioHeaderBars {
             );
         }
         add_item(&m_render, m_nanite);
+        let m_obj = menu_root("Wavefront OBJ / MTL");
+        add_item(
+            &m_obj,
+            menu_action(
+                "Import .OBJ / .MTL File...",
+                StudioRibbonCommand::ImportObjFileDialog,
+                &dispatch,
+            ),
+        );
+        add_sep(&m_obj);
+        for preset in ObjSamplePreset::ALL {
+            add_item(
+                &m_obj,
+                menu_action(
+                    preset.title(),
+                    StudioRibbonCommand::LoadObjSample(preset),
+                    &dispatch,
+                ),
+            );
+        }
+        add_sep(&m_obj);
+        for mode in ObjRenderMode::ALL {
+            add_item(
+                &m_obj,
+                menu_action(
+                    &format!("Shading: {}", mode.label()),
+                    StudioRibbonCommand::SetObjRenderMode(mode),
+                    &dispatch,
+                ),
+            );
+        }
+        add_sep(&m_obj);
+        add_item(
+            &m_obj,
+            menu_action(
+                "Send Active OBJ to Ray Tracer",
+                StudioRibbonCommand::SendObjToRayTracer,
+                &dispatch,
+            ),
+        );
+        add_item(
+            &m_obj,
+            menu_action(
+                "Send Active OBJ to Nanite (64x)",
+                StudioRibbonCommand::SendObjToNanite(8),
+                &dispatch,
+            ),
+        );
+        add_item(&m_render, m_obj);
         add_item(
             &m_render,
             menu_action(
@@ -596,9 +662,10 @@ impl StudioHeaderBars {
                 "Real-Time RT",
                 "UI RT Effects",
                 "Nanite 100M+",
+                "Wavefront OBJ",
             ],
             0,
-            116.0,
+            132.0,
         );
         {
             let cb = dispatch.clone();
@@ -778,10 +845,11 @@ impl StudioHeaderBars {
                 "Rendering / LookDev",
                 "UI RT Effects Lab",
                 "Nanite 100M+ Geo",
+                "Wavefront OBJ Studio",
                 "Expert Viewport",
             ],
             0,
-            164.0,
+            182.0,
         );
         {
             let cb = dispatch.clone();

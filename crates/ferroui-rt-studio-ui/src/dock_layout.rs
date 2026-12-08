@@ -26,6 +26,7 @@ pub const DOCK_ID_CONTENT_BROWSER: &str = "content_browser";
 pub const DOCK_ID_VIEWPORT_3D: &str = "viewport_persp";
 pub const DOCK_ID_VIEWPORT_UIFX: &str = "viewport_uifx";
 pub const DOCK_ID_VIEWPORT_NANITE: &str = "viewport_nanite";
+pub const DOCK_ID_VIEWPORT_OBJ: &str = "viewport_obj";
 pub const DOCK_ID_CHANNEL_BOX: &str = "channel_box";
 pub const DOCK_ID_ATTRIBUTE_EDITOR: &str = "attribute_editor";
 pub const DOCK_ID_RENDER_SETTINGS: &str = "render_settings";
@@ -38,15 +39,17 @@ pub enum StudioWorkspacePreset {
     RenderingLookDev,
     UiRayTracedEffects,
     NaniteVirtualGeo,
+    WavefrontObjStudio,
     ExpertViewport,
 }
 
 impl StudioWorkspacePreset {
-    pub const ALL_DROPDOWN: [Self; 5] = [
+    pub const ALL_DROPDOWN: [Self; 6] = [
         Self::Classic3D,
         Self::RenderingLookDev,
         Self::UiRayTracedEffects,
         Self::NaniteVirtualGeo,
+        Self::WavefrontObjStudio,
         Self::ExpertViewport,
     ];
 
@@ -56,6 +59,7 @@ impl StudioWorkspacePreset {
             Self::RenderingLookDev => "Rendering / LookDev",
             Self::UiRayTracedEffects => "UI RT Effects Lab",
             Self::NaniteVirtualGeo => "Nanite 100M+ Geo",
+            Self::WavefrontObjStudio => "Wavefront OBJ Studio",
             Self::ExpertViewport => "Expert Viewport",
         }
     }
@@ -66,7 +70,8 @@ impl StudioWorkspacePreset {
             Self::RenderingLookDev => 1,
             Self::UiRayTracedEffects => 2,
             Self::NaniteVirtualGeo => 3,
-            Self::ExpertViewport => 4,
+            Self::WavefrontObjStudio => 4,
+            Self::ExpertViewport => 5,
         }
     }
 
@@ -75,7 +80,8 @@ impl StudioWorkspacePreset {
             1 => Self::RenderingLookDev,
             2 => Self::UiRayTracedEffects,
             3 => Self::NaniteVirtualGeo,
-            4 => Self::ExpertViewport,
+            4 => Self::WavefrontObjStudio,
+            5 => Self::ExpertViewport,
             _ => Self::Classic3D,
         }
     }
@@ -152,6 +158,7 @@ pub struct StudioDockWorkspace {
     pub doc_persp: Rc<Document>,
     pub doc_uifx: Rc<Document>,
     pub doc_nanite: Rc<Document>,
+    pub doc_obj: Rc<Document>,
     pub tool_channel_box: Rc<Tool>,
     pub tool_attr_editor: Rc<Tool>,
     pub tool_render_settings: Rc<Tool>,
@@ -189,6 +196,7 @@ impl StudioDockWorkspace {
         let doc_persp = make_doc(DOCK_ID_VIEWPORT_3D, "persp — ProGPU RT");
         let doc_uifx = make_doc(DOCK_ID_VIEWPORT_UIFX, "UI RT Effects");
         let doc_nanite = make_doc(DOCK_ID_VIEWPORT_NANITE, "Nanite 100M+ Geo");
+        let doc_obj = make_doc(DOCK_ID_VIEWPORT_OBJ, "OBJ — wgpu PBR");
         let tool_channel_box = make_tool(DOCK_ID_CHANNEL_BOX, "Channel Box");
         let tool_attr_editor = make_tool(DOCK_ID_ATTRIBUTE_EDITOR, "Attribute Editor");
         let tool_render_settings = make_tool(DOCK_ID_RENDER_SETTINGS, "Render Settings");
@@ -215,6 +223,7 @@ impl StudioDockWorkspace {
         document_dock.set_visible_dockables(Some(
             factory.create_list::<Option<Rc<dyn IDockable>>>(vec![
                 Some(doc_persp.clone()),
+                Some(doc_obj.clone()),
                 Some(doc_nanite.clone()),
                 Some(doc_uifx.clone()),
             ]),
@@ -284,6 +293,7 @@ impl StudioDockWorkspace {
             doc_persp,
             doc_uifx,
             doc_nanite,
+            doc_obj,
             tool_channel_box,
             tool_attr_editor,
             tool_render_settings,
@@ -338,6 +348,17 @@ impl StudioDockWorkspace {
                 self.right_dock
                     .set_active_dockable(Some(self.tool_attr_editor.clone()));
             }
+            StudioWorkspacePreset::WavefrontObjStudio => {
+                self.left_dock.set_proportion(0.19);
+                self.document_dock.set_proportion(0.54);
+                self.right_dock.set_proportion(0.27);
+                self.left_dock
+                    .set_active_dockable(Some(self.tool_outliner.clone()));
+                self.document_dock
+                    .set_active_dockable(Some(self.doc_obj.clone()));
+                self.right_dock
+                    .set_active_dockable(Some(self.tool_attr_editor.clone()));
+            }
             StudioWorkspacePreset::ExpertViewport => {
                 self.left_dock.set_proportion(0.14);
                 self.document_dock.set_proportion(0.68);
@@ -369,6 +390,7 @@ impl StudioDockWorkspace {
         let target: Rc<dyn IDockable> = match id {
             DOCK_ID_VIEWPORT_UIFX => self.doc_uifx.clone(),
             DOCK_ID_VIEWPORT_NANITE => self.doc_nanite.clone(),
+            DOCK_ID_VIEWPORT_OBJ => self.doc_obj.clone(),
             _ => self.doc_persp.clone(),
         };
         self.document_dock.set_active_dockable(Some(target));
@@ -384,6 +406,12 @@ impl StudioDockWorkspace {
         self.document_dock
             .active_dockable()
             .is_some_and(|d| d.id() == DOCK_ID_VIEWPORT_NANITE)
+    }
+
+    pub fn is_obj_document_active(&self) -> bool {
+        self.document_dock
+            .active_dockable()
+            .is_some_and(|d| d.id() == DOCK_ID_VIEWPORT_OBJ)
     }
 
     pub fn root_dock(&self) -> Rc<dyn IRootDock> {

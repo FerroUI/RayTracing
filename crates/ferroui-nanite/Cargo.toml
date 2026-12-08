@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 bytemuck = { version = "1.24", features = ["derive"] }
+ferroui-obj = { workspace = true }
 
 [target.'cfg(not(target_os = "emscripten"))'.dependencies]
 pollster = "0.4"

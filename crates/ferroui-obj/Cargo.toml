@@ -1,0 +1,20 @@
+[package]
+name = "ferroui-obj"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Full-featured Wavefront OBJ/MTL parser (N-gons, smoothing groups, vertex colors, NURBS/Bezier surf & curv, lines, points, PBR MTL + texture options) with hardware wgpu 31 PBR rasterizer"
+
+[dependencies]
+bytemuck = { version = "1.24", features = ["derive"] }
+
+[target.'cfg(not(target_os = "emscripten"))'.dependencies]
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif"] }
+pollster = "0.4"
+progpu = { workspace = true, features = ["gpu"] }
+
+[target.'cfg(target_os = "emscripten")'.dependencies]
+js-sys = { workspace = true }
+wasm-bindgen = { workspace = true }

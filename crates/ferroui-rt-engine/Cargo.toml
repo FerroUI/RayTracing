@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 bytemuck = { version = "1.24", features = ["derive"] }
+ferroui-obj = { workspace = true }
 ferroui-rt-core = { path = "../ferroui-rt-core" }
 progpu = { workspace = true }
 

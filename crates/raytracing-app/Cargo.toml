@@ -21,6 +21,7 @@ ferroui-controls = { workspace = true }
 ferroui-fonts-inter = { workspace = true }
 ferroui-markup-xaml = { workspace = true }
 ferroui-progpu = { workspace = true }
+ferroui-obj = { workspace = true }
 ferroui-nanite = { workspace = true }
 ferroui-rt-core = { workspace = true }
 ferroui-rt-engine = { workspace = true }

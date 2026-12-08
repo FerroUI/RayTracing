@@ -960,4 +960,131 @@ export function installRayTracingWebGpuBridge() {
     globalThis.progpuNaniteReadCounters = () => state.nanite.latestCounters;
 
     globalThis.progpuNaniteLastMs = () => state.nanite.latestMs;
+
+    // =========================================================================
+    // Browser Wavefront OBJ / MTL / Texture File Picker & Drag-and-Drop Bridge
+    // =========================================================================
+    const objImportState = {
+        pending: null,
+        inputEl: null,
+    };
+
+    async function decodeImageFileToRgba(file) {
+        try {
+            const bitmap = await createImageBitmap(file);
+            const canvas =
+                typeof OffscreenCanvas !== "undefined"
+                    ? new OffscreenCanvas(bitmap.width, bitmap.height)
+                    : Object.assign(document.createElement("canvas"), {
+                          width: bitmap.width,
+                          height: bitmap.height,
+                      });
+            const ctx = canvas.getContext("2d");
+            if (!ctx) return null;
+            ctx.drawImage(bitmap, 0, 0);
+            const imgData = ctx.getImageData(0, 0, bitmap.width, bitmap.height);
+            bitmap.close?.();
+            return {
+                name: file.name,
+                width: imgData.width,
+                height: imgData.height,
+                rgba: new Uint8Array(imgData.data.buffer),
+            };
+        } catch (err) {
+            console.warn("Wavefront OBJ browser image decode skipped:", file.name, err);
+            return null;
+        }
+    }
+
+    async function ingestObjFileList(fileList) {
+        if (!fileList || fileList.length === 0) return;
+        let objFile = null;
+        const mtlFiles = [];
+        const imgFiles = [];
+        for (const f of Array.from(fileList)) {
+            const lower = f.name.toLowerCase();
+            if (lower.endsWith(".obj") && !objFile) {
+                objFile = f;
+            } else if (lower.endsWith(".mtl")) {
+                mtlFiles.push(f);
+            } else if (/\.(png|jpe?g|webp|gif|bmp|tga|ppm)$/.test(lower)) {
+                imgFiles.push(f);
+            }
+        }
+        if (!objFile) return;
+
+        const objText = await objFile.text();
+        const mtls = [];
+        for (const mf of mtlFiles) {
+            mtls.push({ name: mf.name, text: await mf.text() });
+        }
+        const textures = [];
+        for (const imgf of imgFiles) {
+            const decoded = await decodeImageFileToRgba(imgf);
+            if (decoded) {
+                textures.push(decoded);
+            }
+        }
+        objImportState.pending = {
+            name: objFile.name,
+            objText,
+            mtls,
+            textures,
+        };
+    }
+
+    if (typeof window !== "undefined") {
+        window.addEventListener("dragover", (ev) => {
+            if (ev.dataTransfer && ev.dataTransfer.types?.includes("Files")) {
+                ev.preventDefault();
+            }
+        });
+        window.addEventListener("drop", (ev) => {
+            if (ev.dataTransfer && ev.dataTransfer.files?.length > 0) {
+                const hasObj = Array.from(ev.dataTransfer.files).some((f) =>
+                    f.name.toLowerCase().endsWith(".obj")
+                );
+                if (hasObj) {
+                    ev.preventDefault();
+                    ingestObjFileList(ev.dataTransfer.files);
+                }
+            }
+        });
+    }
+
+    globalThis.progpuObjOpenFilePicker = () => {
+        if (typeof document === "undefined") return false;
+        if (!objImportState.inputEl) {
+            const inp = document.createElement("input");
+            inp.type = "file";
+            inp.multiple = true;
+            inp.accept = ".obj,.mtl,.png,.jpg,.jpeg,.webp,.gif,.bmp,.tga,.ppm";
+            inp.style.display = "none";
+            inp.addEventListener("change", () => {
+                if (inp.files && inp.files.length > 0) {
+                    ingestObjFileList(inp.files);
+                }
+                inp.value = "";
+            });
+            document.body?.appendChild(inp);
+            objImportState.inputEl = inp;
+        }
+        objImportState.inputEl.click();
+        return true;
+    };
+
+    globalThis.progpuObjHasPendingImport = () => objImportState.pending !== null;
+    globalThis.progpuObjPendingName = () => objImportState.pending?.name ?? "";
+    globalThis.progpuObjPendingObjText = () => objImportState.pending?.objText ?? "";
+    globalThis.progpuObjPendingMtlCount = () => objImportState.pending?.mtls.length ?? 0;
+    globalThis.progpuObjPendingMtlName = (i) => objImportState.pending?.mtls[i]?.name ?? "";
+    globalThis.progpuObjPendingMtlText = (i) => objImportState.pending?.mtls[i]?.text ?? "";
+    globalThis.progpuObjPendingTexCount = () => objImportState.pending?.textures.length ?? 0;
+    globalThis.progpuObjPendingTexName = (i) => objImportState.pending?.textures[i]?.name ?? "";
+    globalThis.progpuObjPendingTexWidth = (i) => objImportState.pending?.textures[i]?.width ?? 0;
+    globalThis.progpuObjPendingTexHeight = (i) => objImportState.pending?.textures[i]?.height ?? 0;
+    globalThis.progpuObjPendingTexRgba = (i) => objImportState.pending?.textures[i]?.rgba ?? null;
+    globalThis.progpuObjClearPending = () => {
+        objImportState.pending = null;
+    };
 }

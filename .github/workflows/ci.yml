@@ -23,7 +23,7 @@ jobs:
     uses: wieslawsoltes/FerroUI/.github/workflows/app.yml@main
     with:
       apt-packages: libicu-dev pkg-config
-      test: -p ferroui-nanite -p ferroui-rt-core -p ferroui-rt-engine -p ferroui-rt-ui-effects -p raytracing-app --lib
+      test: -p ferroui-obj -p ferroui-nanite -p ferroui-rt-core -p ferroui-rt-engine -p ferroui-rt-ui-effects -p raytracing-app --lib
       check: -p ferroui-theme-studio -p ferroui-rt-studio-ui
       browser-package: raytracing-app
       browser-brotli: true

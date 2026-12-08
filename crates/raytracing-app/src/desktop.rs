@@ -72,11 +72,15 @@ pub fn configure(builder: AppBuilder, software: bool) -> AppBuilder {
 }
 
 /// Launch the interactive desktop window or run headless smoke renders:
+/// - `--load-obj <file.obj>`: opens the interactive Studio directly with the given `.obj` loaded
 /// - `--render-smoke <out.png>`: renders Architectural Showroom on best ProGPU tier
 /// - `--render-ui-fx <out.png>`: renders Real-Time Ray-Traced UI Effects (Refractive Glass & Lens)
 /// - `--render-nanite <out.png> [preset] [vis_mode]`: renders Nanite 100M+ virtualized geometry
+/// - `--render-obj-wgpu <pbr|nurbs|arch|highpoly|file.obj> <out.png> [mode]`: renders Wavefront OBJ via hardware wgpu 31 PBR
+/// - `--render-obj-rt <pbr|nurbs|arch|highpoly|file.obj> <out.png>`: imports Wavefront OBJ into ProGPU Ray Tracer & renders
+/// - `--render-obj-nanite <pbr|nurbs|arch|highpoly|file.obj> <out.png> [grid_n]`: converts Wavefront OBJ into Nanite Cluster DAG & renders
 /// - `--bench-nanite`: benchmarks all 4 multi-million-triangle Nanite scenes on GPU
-/// - `--capture-ui <out.png> [width] [height] [nanite]`: renders the complete 3D DCC Studio UI headlessly
+/// - `--capture-ui <out.png> [width] [height] [nanite|obj]`: renders the complete 3D DCC Studio UI headlessly
 pub fn run() -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(index) = args.iter().position(|arg| arg == "--render-smoke") {
@@ -104,12 +108,47 @@ pub fn run() -> i32 {
         let vis_arg = args.get(index + 3).map(String::as_str).unwrap_or("lit");
         return render_nanite_png(path, preset_arg, vis_arg);
     }
+    if let Some(index) = args.iter().position(|arg| arg == "--render-obj-wgpu") {
+        let (Some(src), Some(out)) = (args.get(index + 1), args.get(index + 2)) else {
+            eprintln!(
+                "Usage: raytracing-app --render-obj-wgpu <pbr|nurbs|arch|highpoly|file.obj> <output.png> [pbr|wire|normals|uv|vtx]"
+            );
+            return 2;
+        };
+        let mode_arg = args.get(index + 3).map(String::as_str).unwrap_or("pbr");
+        return render_obj_wgpu_png(src, out, mode_arg);
+    }
+    if let Some(index) = args.iter().position(|arg| arg == "--render-obj-rt") {
+        let (Some(src), Some(out)) = (args.get(index + 1), args.get(index + 2)) else {
+            eprintln!(
+                "Usage: raytracing-app --render-obj-rt <pbr|nurbs|arch|highpoly|file.obj> <output.png> [auto|hw|bvh|cpu]"
+            );
+            return 2;
+        };
+        let tier_arg = args.get(index + 3).map(String::as_str).unwrap_or("auto");
+        return render_obj_rt_png(src, out, tier_arg);
+    }
+    if let Some(index) = args.iter().position(|arg| arg == "--render-obj-nanite") {
+        let (Some(src), Some(out)) = (args.get(index + 1), args.get(index + 2)) else {
+            eprintln!(
+                "Usage: raytracing-app --render-obj-nanite <pbr|nurbs|arch|highpoly|file.obj> <output.png> [grid_n]"
+            );
+            return 2;
+        };
+        let grid_n = args
+            .get(index + 3)
+            .and_then(|s| s.parse::<u32>().ok())
+            .unwrap_or(8);
+        return render_obj_nanite_png(src, out, grid_n);
+    }
     if args.iter().any(|arg| arg == "--bench-nanite") {
         return bench_nanite_all();
     }
     if let Some(index) = args.iter().position(|arg| arg == "--capture-ui") {
         let Some(path) = args.get(index + 1) else {
-            eprintln!("Usage: raytracing-app --capture-ui <output.png> [width] [height] [nanite]");
+            eprintln!(
+                "Usage: raytracing-app --capture-ui <output.png> [width] [height] [nanite|obj]"
+            );
             return 2;
         };
         let width = args
@@ -120,8 +159,14 @@ pub fn run() -> i32 {
             .get(index + 3)
             .and_then(|s| s.parse::<u32>().ok())
             .unwrap_or(800);
-        let nanite_mode = args.get(index + 4).is_some_and(|s| s == "nanite");
-        return capture_ui_png(path, width, height, nanite_mode);
+        let mode = args.get(index + 4).map(String::as_str).unwrap_or("studio");
+        return capture_ui_png(path, width, height, mode);
+    }
+
+    if let Some(index) = args.iter().position(|arg| arg == "--load-obj")
+        && let Some(path) = args.get(index + 1)
+    {
+        crate::app::set_initial_obj_path(Some(path.clone()));
     }
 
     let software = args.iter().any(|arg| arg == "--software");
@@ -129,7 +174,7 @@ pub fn run() -> i32 {
     builder.start_with_classic_desktop_lifetime(&args)
 }
 
-fn capture_ui_png(out_path: &str, width: u32, height: u32, nanite_mode: bool) -> i32 {
+fn capture_ui_png(out_path: &str, width: u32, height: u32, mode: &str) -> i32 {
     use ferroui_base::PixelRect;
     use ferroui_base::platform::PixelFormats;
     use ferroui_controls::{Control, Window};
@@ -149,11 +194,17 @@ fn capture_ui_png(out_path: &str, width: u32, height: u32, nanite_mode: bool) ->
         .setup_without_starting();
 
     let studio = RayTracingStudio::new();
-    if nanite_mode {
-        studio.focus_nanite_workspace(
-            Some(ferroui_nanite::NanitePresetScene::AncientColumnValley),
-            Some(ferroui_nanite::NaniteVisualizationMode::LitPbr),
-        );
+    match mode {
+        "nanite" => {
+            studio.focus_nanite_workspace(
+                Some(ferroui_nanite::NanitePresetScene::AncientColumnValley),
+                Some(ferroui_nanite::NaniteVisualizationMode::LitPbr),
+            );
+        }
+        "obj" => {
+            studio.focus_obj_workspace(Some(ferroui_obj::ObjSamplePreset::PbrMaterialShowcase));
+        }
+        _ => {}
     }
     let window = Window::new();
     window.set_width(width as f64);
@@ -360,6 +411,208 @@ fn render_nanite_png(out_path: &str, preset_arg: &str, vis_arg: &str) -> i32 {
         tel.render_ms,
         tel.smoothed_fps,
         tel.virtual_gtris_per_sec,
+        tel.backend_label,
+    );
+    0
+}
+
+fn load_cli_obj_scene(src: &str) -> Result<ferroui_obj::ObjScene, String> {
+    match src.to_ascii_lowercase().as_str() {
+        "pbr" | "showcase" => Ok(ferroui_obj::build_sample_obj_scene(
+            ferroui_obj::ObjSamplePreset::PbrMaterialShowcase,
+        )),
+        "nurbs" | "vase" | "curves" => Ok(ferroui_obj::build_sample_obj_scene(
+            ferroui_obj::ObjSamplePreset::NurbsVaseAndCurves,
+        )),
+        "arch" | "pavilion" => Ok(ferroui_obj::build_sample_obj_scene(
+            ferroui_obj::ObjSamplePreset::ArchitecturalPavilion,
+        )),
+        "highpoly" | "sculpt" | "knot" => Ok(ferroui_obj::build_sample_obj_scene(
+            ferroui_obj::ObjSamplePreset::SculptedHighPolyNanite,
+        )),
+        _ => ferroui_obj::load_obj_file(src, ferroui_obj::ObjLoadOptions::default()),
+    }
+}
+
+fn render_obj_wgpu_png(src: &str, out_path: &str, mode_arg: &str) -> i32 {
+    use ferroui_obj::{ObjCamera, ObjRenderConfig, ObjRenderMode, ObjWgpuRenderer};
+
+    let scene = match load_cli_obj_scene(src) {
+        Ok(s) => s,
+        Err(err) => {
+            eprintln!("Failed to load OBJ '{src}': {err}");
+            return 1;
+        }
+    };
+    let mode = match mode_arg {
+        "wire" | "wireframe" => ObjRenderMode::WireframeOverlay,
+        "normals" => ObjRenderMode::WorldNormals,
+        "uv" => ObjRenderMode::UvChecker,
+        "vtx" | "color" => ObjRenderMode::VertexColors,
+        _ => ObjRenderMode::ShadedPbr,
+    };
+    let cam = ObjCamera::frame_bounds(scene.bounds_min, scene.bounds_max);
+    let name = scene.name.clone();
+    let mut renderer = ObjWgpuRenderer::new(scene);
+    let cfg = ObjRenderConfig {
+        width: 1280,
+        height: 720,
+        mode,
+        ..Default::default()
+    };
+    match renderer.render(&cam, &cfg) {
+        Ok((rgba, tel)) => {
+            let Some(img) = image::RgbaImage::from_raw(tel.width, tel.height, rgba) else {
+                eprintln!("Invalid OBJ RGBA dimensions {}x{}", tel.width, tel.height);
+                return 1;
+            };
+            if let Err(err) = img.save(out_path) {
+                eprintln!("Failed to save {out_path}: {err}");
+                return 1;
+            }
+            println!(
+                "Saved {out_path} (OBJ='{name}', {}x{}, {} tris, {} sub, {} mtls, {} tex, {} curves, {} pts, {:.2}ms, {})",
+                tel.width,
+                tel.height,
+                tel.triangle_count,
+                tel.submesh_count,
+                tel.material_count,
+                tel.texture_count,
+                tel.polyline_count,
+                tel.point_count,
+                tel.render_ms,
+                tel.backend_label,
+            );
+            0
+        }
+        Err(err) => {
+            eprintln!("OBJ wgpu render failed: {err}");
+            1
+        }
+    }
+}
+
+fn render_obj_rt_png(src: &str, out_path: &str, tier_arg: &str) -> i32 {
+    use ferroui_rt_engine::{StudioRayTracingEngine, StudioRenderConfig};
+    use progpu::ray_tracing::RayTracingBackendPreference;
+
+    let scene = match load_cli_obj_scene(src) {
+        Ok(s) => s,
+        Err(err) => {
+            eprintln!("Failed to load OBJ '{src}': {err}");
+            return 1;
+        }
+    };
+    let name = scene.name.clone();
+    let mut engine = StudioRayTracingEngine::new();
+    let imported = engine.import_obj_scene(&scene, true);
+    let backend_preference = match tier_arg {
+        "bvh" => RayTracingBackendPreference::ComputeBvh,
+        "cpu" => RayTracingBackendPreference::CpuReference,
+        "hw" => RayTracingBackendPreference::HardwareRayQuery,
+        _ => RayTracingBackendPreference::Auto,
+    };
+    let config = StudioRenderConfig {
+        width: 960,
+        height: 600,
+        samples_per_frame: 4,
+        max_bounces: 6,
+        backend_preference,
+        ..Default::default()
+    };
+    let mut last_rgba = Vec::new();
+    let mut last_report = None;
+    for _ in 0..8 {
+        match engine.render_frame(&config, false) {
+            Ok((rgba, report)) => {
+                last_rgba = rgba;
+                last_report = Some(report);
+            }
+            Err(err) => {
+                eprintln!("OBJ RT render failed: {err}");
+                return 1;
+            }
+        }
+    }
+    let Some(r) = last_report else {
+        eprintln!("No OBJ RT frame rendered");
+        return 1;
+    };
+    let Some(img) = image::RgbaImage::from_raw(r.width, r.height, last_rgba) else {
+        eprintln!("Invalid OBJ RT RGBA dimensions");
+        return 1;
+    };
+    if let Err(err) = img.save(out_path) {
+        eprintln!("Failed to save {out_path}: {err}");
+        return 1;
+    }
+    println!(
+        "Saved {out_path} (OBJ->RT '{name}', {imported} meshes, {}x{}, tier={}, spp={}, tris={}, {:.1}ms, {:.1} Mrays/s)",
+        r.width,
+        r.height,
+        r.active_tier.display_name(),
+        r.total_samples_per_pixel,
+        r.triangle_count,
+        r.render_ms,
+        r.mrays_per_sec,
+    );
+    0
+}
+
+fn render_obj_nanite_png(src: &str, out_path: &str, grid_n: u32) -> i32 {
+    use ferroui_nanite::{NaniteEngine, NanitePresetScene, NaniteRenderConfig};
+
+    let scene = match load_cli_obj_scene(src) {
+        Ok(s) => s,
+        Err(err) => {
+            eprintln!("Failed to load OBJ '{src}': {err}");
+            return 1;
+        }
+    };
+    let name = scene.name.clone();
+    let mut engine = NaniteEngine::new(NanitePresetScene::AncientColumnValley);
+    let cam = engine.load_obj_scene(&scene, grid_n);
+    let cfg = NaniteRenderConfig {
+        width: 1280,
+        height: 720,
+        ..Default::default()
+    };
+    let mut last_rgba = Vec::new();
+    let mut last_tel = None;
+    for _ in 0..4 {
+        match engine.render(&cam, &cfg) {
+            Ok((rgba, tel)) => {
+                last_rgba = rgba;
+                last_tel = Some(tel);
+            }
+            Err(err) => {
+                eprintln!("OBJ Nanite render failed: {err}");
+                return 1;
+            }
+        }
+    }
+    let Some(tel) = last_tel else {
+        eprintln!("No OBJ Nanite frame rendered");
+        return 1;
+    };
+    let Some(img) = image::RgbaImage::from_raw(tel.width, tel.height, last_rgba) else {
+        eprintln!("Invalid OBJ Nanite RGBA dimensions");
+        return 1;
+    };
+    if let Err(err) = img.save(out_path) {
+        eprintln!("Failed to save {out_path}: {err}");
+        return 1;
+    }
+    println!(
+        "Saved {out_path} (OBJ->Nanite '{name}' {grid_n}x{grid_n}, {}x{}, {:.2}M vTris, {:.1}K drawn, SW={} HW={} clusters, {:.2}ms / {:.0} FPS, {})",
+        tel.width,
+        tel.height,
+        tel.total_virtual_triangles as f64 / 1.0e6,
+        tel.rendered_triangles as f64 / 1.0e3,
+        tel.visible_sw_clusters,
+        tel.visible_hw_clusters,
+        tel.render_ms,
+        tel.smoothed_fps,
         tel.backend_label,
     );
     0

@@ -273,7 +273,7 @@ impl Default for MeshModifiers {
 /// Build a [`RayTracingMesh`] from a [`PrimitiveSpec`] and apply its non-destructive
 /// [`MeshModifiers`] stack (extrusion, subdivision, taper, twist, smooth/flat normals).
 pub fn build_primitive_mesh(spec: PrimitiveSpec, modifiers: MeshModifiers) -> RayTracingMesh {
-    let mut mesh = match spec {
+    let mesh = match spec {
         PrimitiveSpec::Cube {
             width,
             height,
@@ -324,6 +324,12 @@ pub fn build_primitive_mesh(spec: PrimitiveSpec, modifiers: MeshModifiers) -> Ra
         } => build_beveled_block_mesh(width, height, depth, bevel),
     };
 
+    apply_mesh_modifiers(mesh, modifiers)
+}
+
+/// Apply the non-destructive [`MeshModifiers`] stack (subdivision, vertical extrusion, taper,
+/// twist, and flat/smooth shading) to any [`RayTracingMesh`], including imported OBJ submeshes.
+pub fn apply_mesh_modifiers(mut mesh: RayTracingMesh, modifiers: MeshModifiers) -> RayTracingMesh {
     // Subdivide before deformation so twist/taper curve cleanly across segments.
     let sub_passes = modifiers.subdivisions.min(2);
     for _ in 0..sub_passes {

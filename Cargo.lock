@@ -833,6 +833,7 @@ name = "ferroui-nanite"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "ferroui-obj",
  "js-sys",
  "pollster",
  "progpu",
@@ -851,6 +852,18 @@ dependencies = [
  "ferroui-opengl",
  "microcom-codegen",
  "url",
+]
+
+[[package]]
+name = "ferroui-obj"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "image",
+ "js-sys",
+ "pollster",
+ "progpu",
+ "wasm-bindgen",
 ]
 
 [[package]]
@@ -927,6 +940,7 @@ dependencies = [
 name = "ferroui-rt-core"
 version = "0.1.0"
 dependencies = [
+ "ferroui-obj",
  "progpu",
 ]
 
@@ -935,6 +949,7 @@ name = "ferroui-rt-engine"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "ferroui-obj",
  "ferroui-rt-core",
  "js-sys",
  "pollster",
@@ -956,12 +971,15 @@ dependencies = [
  "ferroui-controls",
  "ferroui-controls-treedatagrid",
  "ferroui-nanite",
+ "ferroui-obj",
  "ferroui-rt-core",
  "ferroui-rt-engine",
  "ferroui-rt-ui-effects",
  "ferroui-theme-studio",
  "ferroui-treedatagrid-core",
+ "js-sys",
  "progpu",
+ "wasm-bindgen",
 ]
 
 [[package]]
@@ -2086,6 +2104,7 @@ dependencies = [
  "ferroui-markup-xaml",
  "ferroui-nanite",
  "ferroui-native",
+ "ferroui-obj",
  "ferroui-progpu",
  "ferroui-rt-core",
  "ferroui-rt-engine",

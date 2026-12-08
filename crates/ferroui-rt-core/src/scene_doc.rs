@@ -3,15 +3,58 @@
 //! animation playback, and compilation into [`progpu::ray_tracing::RayTracingScene`].
 
 use crate::camera::StudioCameraRig;
-use crate::materials::{MaterialPreset, SkyRig};
-use crate::modeler::{MeshModifiers, PrimitiveSpec, Transform3D, build_primitive_mesh, cross3};
+use crate::materials::{LightingPreset, MaterialPreset, SkyRig};
+use crate::modeler::{
+    MeshModifiers, PrimitiveSpec, Transform3D, apply_mesh_modifiers, build_primitive_mesh, cross3,
+};
+use ferroui_obj::{MtlMaterial, ObjScene};
 use progpu::ray_tracing::{
     RayTracingCamera, RayTracingInstance, RayTracingMaterial, RayTracingMesh, RayTracingPointLight,
     RayTracingScene,
 };
+use std::sync::Arc;
 
 /// Stable identifier for a scene object or light in a [`SceneDocument`].
 pub type NodeId = u32;
+
+/// Immutable shared triangle mesh imported from an external format (such as Wavefront `.obj`)
+/// with precomputed local bounding metrics so framing, ground-drop, and undo/redo stay O(1).
+#[derive(Clone, Debug)]
+pub struct CustomMeshRef {
+    pub mesh: Arc<RayTracingMesh>,
+    pub local_radius: f32,
+    pub local_half_height: f32,
+}
+
+impl PartialEq for CustomMeshRef {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.mesh, &other.mesh)
+    }
+}
+
+impl CustomMeshRef {
+    pub fn new(mesh: RayTracingMesh) -> Self {
+        let mut max_r2 = 0.0_f32;
+        let mut min_y = f32::INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        for p in &mesh.positions {
+            max_r2 = max_r2.max(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]);
+            min_y = min_y.min(p[1]);
+            max_y = max_y.max(p[1]);
+        }
+        let local_radius = max_r2.sqrt().max(0.1);
+        let local_half_height = if min_y.is_finite() && max_y.is_finite() {
+            (0.5 * (max_y - min_y)).max(0.01)
+        } else {
+            0.5
+        };
+        Self {
+            mesh: Arc::new(mesh),
+            local_radius,
+            local_half_height,
+        }
+    }
+}
 
 /// Optional real-time animation behavior attached to a [`SceneNode`].
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -42,6 +85,9 @@ pub struct SceneNode {
     pub visible: bool,
     pub locked: bool,
     pub primitive: PrimitiveSpec,
+    /// Optional custom triangle mesh (e.g. imported from Wavefront `.obj`). When `Some`,
+    /// overrides `primitive` while still supporting transforms, materials, picking, and modifiers.
+    pub custom_mesh: Option<CustomMeshRef>,
     pub transform: Transform3D,
     pub modifiers: MeshModifiers,
     pub material: RayTracingMaterial,
@@ -49,33 +95,58 @@ pub struct SceneNode {
 }
 
 impl SceneNode {
+    /// Build this node's final [`RayTracingMesh`] (custom imported mesh or parametric primitive)
+    /// with its non-destructive [`MeshModifiers`] applied.
+    pub fn build_mesh(&self) -> RayTracingMesh {
+        if let Some(custom) = &self.custom_mesh {
+            let needs_mod = self.modifiers.subdivisions > 0
+                || (self.modifiers.extrude_y - 1.0).abs() > 1e-4
+                || self.modifiers.taper.abs() > 1e-4
+                || self.modifiers.twist_deg.abs() > 1e-3
+                || !self.modifiers.smooth_shading;
+            if needs_mod {
+                apply_mesh_modifiers((*custom.mesh).clone(), self.modifiers)
+            } else {
+                (*custom.mesh).clone()
+            }
+        } else {
+            build_primitive_mesh(self.primitive, self.modifiers)
+        }
+    }
+
     /// Estimate world-space bounding sphere `(center, radius)` for framing (`F`).
     pub fn world_bounding_sphere(&self) -> ([f32; 3], f32) {
-        let local_r = match self.primitive {
-            PrimitiveSpec::Cube {
-                width,
-                height,
-                depth,
+        let local_r = if let Some(custom) = &self.custom_mesh {
+            custom.local_radius
+        } else {
+            match self.primitive {
+                PrimitiveSpec::Cube {
+                    width,
+                    height,
+                    depth,
+                }
+                | PrimitiveSpec::BeveledBlock {
+                    width,
+                    height,
+                    depth,
+                    ..
+                } => 0.5 * (width * width + height * height + depth * depth).sqrt(),
+                PrimitiveSpec::Sphere { radius, .. } => radius,
+                PrimitiveSpec::Cylinder { radius, height, .. }
+                | PrimitiveSpec::Cone { radius, height, .. }
+                | PrimitiveSpec::Prism { radius, height, .. } => {
+                    (radius * radius + 0.25 * height * height).sqrt()
+                }
+                PrimitiveSpec::Torus {
+                    major_radius,
+                    minor_radius,
+                    ..
+                } => major_radius + minor_radius,
+                PrimitiveSpec::Plane { width, depth } => {
+                    0.5 * (width * width + depth * depth).sqrt()
+                }
+                PrimitiveSpec::Capsule { radius, height, .. } => radius + 0.5 * height,
             }
-            | PrimitiveSpec::BeveledBlock {
-                width,
-                height,
-                depth,
-                ..
-            } => 0.5 * (width * width + height * height + depth * depth).sqrt(),
-            PrimitiveSpec::Sphere { radius, .. } => radius,
-            PrimitiveSpec::Cylinder { radius, height, .. }
-            | PrimitiveSpec::Cone { radius, height, .. }
-            | PrimitiveSpec::Prism { radius, height, .. } => {
-                (radius * radius + 0.25 * height * height).sqrt()
-            }
-            PrimitiveSpec::Torus {
-                major_radius,
-                minor_radius,
-                ..
-            } => major_radius + minor_radius,
-            PrimitiveSpec::Plane { width, depth } => 0.5 * (width * width + depth * depth).sqrt(),
-            PrimitiveSpec::Capsule { radius, height, .. } => radius + 0.5 * height,
         };
         let max_s = self.transform.scale[0]
             .abs()
@@ -86,26 +157,32 @@ impl SceneNode {
 
     /// Estimate local half-height along Y so "Drop to Ground" places the base cleanly at `y = 0`.
     pub fn world_half_height(&self) -> f32 {
-        let base_h = match self.primitive {
-            PrimitiveSpec::Cube { height, .. }
-            | PrimitiveSpec::BeveledBlock { height, .. }
-            | PrimitiveSpec::Cylinder { height, .. }
-            | PrimitiveSpec::Cone { height, .. }
-            | PrimitiveSpec::Prism { height, .. } => height * 0.5,
-            PrimitiveSpec::Sphere { radius, .. } => radius,
-            PrimitiveSpec::Torus { minor_radius, .. } => minor_radius,
-            PrimitiveSpec::Plane { .. } => 0.0,
-            PrimitiveSpec::Capsule { radius, height, .. } => height * 0.5 + radius,
+        let base_h = if let Some(custom) = &self.custom_mesh {
+            custom.local_half_height
+        } else {
+            match self.primitive {
+                PrimitiveSpec::Cube { height, .. }
+                | PrimitiveSpec::BeveledBlock { height, .. }
+                | PrimitiveSpec::Cylinder { height, .. }
+                | PrimitiveSpec::Cone { height, .. }
+                | PrimitiveSpec::Prism { height, .. } => height * 0.5,
+                PrimitiveSpec::Sphere { radius, .. } => radius,
+                PrimitiveSpec::Torus { minor_radius, .. } => minor_radius,
+                PrimitiveSpec::Plane { .. } => 0.0,
+                PrimitiveSpec::Capsule { radius, height, .. } => height * 0.5 + radius,
+            }
         };
         base_h * self.modifiers.extrude_y * self.transform.scale[1].abs()
     }
 
-    /// Triangle count of this node's parametric mesh after modifiers.
+    /// Triangle count of this node's mesh after modifiers.
     pub fn triangle_count(&self) -> usize {
-        build_primitive_mesh(self.primitive, self.modifiers)
-            .indices
-            .len()
-            / 3
+        if let Some(custom) = &self.custom_mesh
+            && self.modifiers.subdivisions == 0
+        {
+            return custom.mesh.indices.len() / 3;
+        }
+        self.build_mesh().indices.len() / 3
     }
 }
 
@@ -279,6 +356,7 @@ impl SceneDocument {
             visible: true,
             locked: false,
             primitive: spec,
+            custom_mesh: None,
             transform: Transform3D::from_translation(ring * angle.cos(), 0.5, ring * angle.sin()),
             modifiers: MeshModifiers::default(),
             material: preset.material(),
@@ -628,7 +706,7 @@ impl SceneDocument {
             if !ray_hits_sphere(origin, dir, center, radius * 1.15) {
                 continue;
             }
-            let mesh = build_primitive_mesh(node.primitive, node.modifiers);
+            let mesh = node.build_mesh();
             let mat = node.transform.to_matrix3x4();
             for tri in mesh.indices.as_chunks::<3>().0 {
                 let v0 = apply_mat3x4(&mat, mesh.positions[tri[0] as usize]);
@@ -669,7 +747,7 @@ impl SceneDocument {
             }
             let mesh_idx = meshes.len();
             let mat_idx = materials.len();
-            meshes.push(build_primitive_mesh(node.primitive, node.modifiers));
+            meshes.push(node.build_mesh());
             materials.push(node.material);
             instances.push(RayTracingInstance {
                 mesh_index: mesh_idx,
@@ -707,6 +785,247 @@ impl SceneDocument {
             lights,
         }
     }
+
+    /// Import every submesh and `.mtl` material from a loaded Wavefront [`ObjScene`] into this
+    /// editable ray-tracing document as first-class selectable [`SceneNode`]s (supporting
+    /// Outliner hierarchy, Channel Box transforms, Attribute Editor PBR overrides, modifiers,
+    /// Möller–Trumbore ray picking, Undo/Redo, and ProGPU BLAS/TLAS/BVH hardware ray tracing).
+    ///
+    /// When `replace_scene` is `true`, replaces existing geometry with a calibrated studio floor,
+    /// 3-point area lighting rig, and auto-framed camera. Returns the number of imported meshes.
+    pub fn import_obj_scene(&mut self, obj: &ObjScene, replace_scene: bool) -> usize {
+        self.push_undo();
+        if replace_scene {
+            self.nodes.clear();
+            self.lights.clear();
+            self.title = format!("OBJ: {}", obj.name);
+            self.sky = LightingPreset::StudioSoftbox.sky_rig();
+
+            let floor_id = self.alloc_id();
+            let radius = obj.bounding_radius().max(1.5);
+            let floor_extent = (radius * 7.5).clamp(16.0, 96.0);
+            self.nodes.push(SceneNode {
+                id: floor_id,
+                name: "OBJ_StudioFloor".to_owned(),
+                visible: true,
+                locked: true,
+                primitive: PrimitiveSpec::Plane {
+                    width: floor_extent,
+                    depth: floor_extent,
+                },
+                custom_mesh: None,
+                transform: Transform3D::from_translation(0.0, -0.002, 0.0),
+                modifiers: MeshModifiers::default(),
+                material: MaterialPreset::StudioFloor.material(),
+                animation: NodeAnimation::Static,
+            });
+
+            // Balanced 3-point studio area lighting scaled to the imported OBJ extent.
+            let key_id = self.alloc_id();
+            self.lights.push(LightNode {
+                id: key_id,
+                name: "OBJ_KeyLight".to_owned(),
+                visible: true,
+                light: RayTracingPointLight {
+                    position: [radius * 1.9, radius * 2.4, radius * 1.8],
+                    radius: (radius * 0.16).max(0.25),
+                    color: [1.0, 0.96, 0.90],
+                    intensity: 22.0 * (radius * 0.45).max(1.0),
+                },
+                orbit_radius: 0.0,
+                orbit_speed: 0.0,
+                orbit_phase: 0.0,
+                base_y: radius * 2.4,
+            });
+
+            let fill_id = self.alloc_id();
+            self.lights.push(LightNode {
+                id: fill_id,
+                name: "OBJ_FillLight".to_owned(),
+                visible: true,
+                light: RayTracingPointLight {
+                    position: [-radius * 2.1, radius * 1.5, radius * 1.4],
+                    radius: (radius * 0.22).max(0.35),
+                    color: [0.76, 0.88, 1.0],
+                    intensity: 11.0 * (radius * 0.45).max(1.0),
+                },
+                orbit_radius: 0.0,
+                orbit_speed: 0.0,
+                orbit_phase: 2.1,
+                base_y: radius * 1.5,
+            });
+
+            let rim_id = self.alloc_id();
+            self.lights.push(LightNode {
+                id: rim_id,
+                name: "OBJ_RimLight".to_owned(),
+                visible: true,
+                light: RayTracingPointLight {
+                    position: [0.2 * radius, radius * 1.9, -radius * 2.4],
+                    radius: (radius * 0.18).max(0.25),
+                    color: [1.0, 0.86, 0.72],
+                    intensity: 14.0 * (radius * 0.45).max(1.0),
+                },
+                orbit_radius: 0.0,
+                orbit_speed: 0.0,
+                orbit_phase: 4.2,
+                base_y: radius * 1.9,
+            });
+        }
+
+        let mut imported = 0usize;
+        let mut first_id: Option<NodeId> = None;
+
+        for (idx, sub) in obj.submeshes.iter().enumerate() {
+            if sub.indices.len() < 3 || sub.vertices.is_empty() {
+                continue;
+            }
+            let center = [
+                0.5 * (sub.bounds_min[0] + sub.bounds_max[0]),
+                0.5 * (sub.bounds_min[1] + sub.bounds_max[1]),
+                0.5 * (sub.bounds_min[2] + sub.bounds_max[2]),
+            ];
+            let mut positions = Vec::with_capacity(sub.vertices.len());
+            let mut normals = Vec::with_capacity(sub.vertices.len());
+            let mut avg_vcol = [0.0_f32; 3];
+            for v in &sub.vertices {
+                positions.push([
+                    v.position[0] - center[0],
+                    v.position[1] - center[1],
+                    v.position[2] - center[2],
+                ]);
+                normals.push([v.normal[0], v.normal[1], v.normal[2]]);
+                avg_vcol[0] += v.color[0];
+                avg_vcol[1] += v.color[1];
+                avg_vcol[2] += v.color[2];
+            }
+            let inv_v = 1.0 / sub.vertices.len().max(1) as f32;
+            avg_vcol = [
+                avg_vcol[0] * inv_v,
+                avg_vcol[1] * inv_v,
+                avg_vcol[2] * inv_v,
+            ];
+
+            let rt_mesh = RayTracingMesh {
+                positions,
+                normals,
+                indices: sub.indices.clone(),
+            };
+            let mat = sub
+                .material_index
+                .and_then(|mi| obj.materials.get(mi))
+                .map(|m| mtl_to_ray_tracing_material(m, obj, avg_vcol))
+                .unwrap_or(RayTracingMaterial::Diffuse { albedo: avg_vcol });
+
+            let id = self.alloc_id();
+            let base_name = if !sub.name.is_empty() {
+                sub.name.clone()
+            } else {
+                format!("OBJ_Mesh_{:02}", idx + 1)
+            };
+            self.nodes.push(SceneNode {
+                id,
+                name: base_name,
+                visible: true,
+                locked: false,
+                primitive: PrimitiveSpec::default_cube(),
+                custom_mesh: Some(CustomMeshRef::new(rt_mesh)),
+                transform: Transform3D::from_translation(center[0], center[1], center[2]),
+                modifiers: MeshModifiers::default(),
+                material: mat,
+                animation: NodeAnimation::Static,
+            });
+            if first_id.is_none() {
+                first_id = Some(id);
+            }
+            imported += 1;
+        }
+
+        if let Some(sel) = first_id {
+            self.selected_node = Some(sel);
+        }
+
+        if replace_scene {
+            let center = obj.center();
+            let radius = obj.bounding_radius().max(1.0);
+            let dist = (radius * 2.45).clamp(2.8, 36.0);
+            self.default_camera = StudioCameraRig {
+                target: [center[0], center[1].max(0.35), center[2]],
+                yaw: 0.42,
+                pitch: 0.28,
+                distance: dist,
+                fov_y_degrees: 44.0,
+                focus_distance: dist,
+                ..StudioCameraRig::default()
+            };
+        }
+
+        imported
+    }
+}
+
+/// Convert a full Wavefront `.mtl` material (classic Blinn-Phong + PBR extensions + `map_Kd`/`map_Ke`)
+/// into ProGPU's physically-based [`RayTracingMaterial`].
+fn mtl_to_ray_tracing_material(
+    mtl: &MtlMaterial,
+    scene: &ObjScene,
+    avg_vertex_color: [f32; 3],
+) -> RayTracingMaterial {
+    let eff = mtl.effective_albedo(&scene.textures);
+    let base_color = [
+        (eff[0] * avg_vertex_color[0]).clamp(0.02, 1.0),
+        (eff[1] * avg_vertex_color[1]).clamp(0.02, 1.0),
+        (eff[2] * avg_vertex_color[2]).clamp(0.02, 1.0),
+    ];
+
+    let ke_max = mtl.emissive[0].max(mtl.emissive[1]).max(mtl.emissive[2]);
+    if mtl.is_emissive() || mtl.map_ke.is_some() {
+        let tex_ke = mtl
+            .map_ke
+            .as_ref()
+            .and_then(|m| m.texture_index)
+            .and_then(|idx| scene.textures.get(idx))
+            .map(|t| t.average_rgb())
+            .unwrap_or([1.0, 1.0, 1.0]);
+        let em = [
+            (mtl.emissive[0].max(0.35) * tex_ke[0]).clamp(0.05, 1.0),
+            (mtl.emissive[1].max(0.35) * tex_ke[1]).clamp(0.05, 1.0),
+            (mtl.emissive[2].max(0.35) * tex_ke[2]).clamp(0.05, 1.0),
+        ];
+        return RayTracingMaterial::Emissive {
+            color: em,
+            intensity: (ke_max * 5.0).clamp(2.5, 12.0),
+        };
+    }
+
+    let roughness = mtl.effective_roughness().clamp(0.02, 0.95);
+    let metallic = mtl.effective_metallic();
+
+    if mtl.is_dielectric_glass() {
+        let tint = [
+            (0.65 + 0.35 * base_color[0]).clamp(0.5, 0.99),
+            (0.65 + 0.35 * base_color[1]).clamp(0.5, 0.99),
+            (0.65 + 0.35 * base_color[2]).clamp(0.5, 0.99),
+        ];
+        return RayTracingMaterial::Dielectric {
+            albedo: tint,
+            ior: mtl.ior.clamp(1.08, 2.45),
+            roughness: roughness.min(0.22),
+        };
+    }
+
+    let ks_max = mtl.specular[0].max(mtl.specular[1]).max(mtl.specular[2]);
+    if metallic >= 0.45
+        || matches!(mtl.illum, 3 | 5 | 8)
+        || (ks_max > 0.55 && mtl.shininess >= 96.0)
+    {
+        return RayTracingMaterial::Metallic {
+            albedo: base_color,
+            roughness: roughness.clamp(0.03, 0.65),
+        };
+    }
+
+    RayTracingMaterial::Diffuse { albedo: base_color }
 }
 
 fn apply_mat3x4(m: &[f32; 12], p: [f32; 3]) -> [f32; 3] {
