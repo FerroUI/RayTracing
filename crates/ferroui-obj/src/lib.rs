@@ -20,6 +20,8 @@
 //!   `map_Pm`, `map_d`, `disp`, `decal`, `refl`) with full `-o`, `-s`, `-t`, `-bm`, `-mm`, `-clamp`
 //!   UV options!
 
+#[cfg(target_os = "emscripten")]
+pub mod browser;
 pub mod freeform;
 pub mod mtl;
 pub mod parser;
@@ -30,7 +32,7 @@ pub mod wgpu_renderer;
 pub use mtl::{
     FilesystemResolver, MemoryAssetResolver, ObjAssetResolver, decode_texture_bytes, parse_mtl,
 };
-pub use parser::{load_obj_file, parse_obj_str};
+pub use parser::{load_obj_file, parse_obj_bytes, parse_obj_str};
 pub use samples::{load_sample_preset, load_sample_preset as build_sample_obj_scene};
 pub use types::{
     MtlMaterial, MtlTextureMap, ObjCamera, ObjLoadOptions, ObjOverlayVertex, ObjPointCloud,
@@ -161,5 +163,58 @@ p -5 -4 -3 -2 -1
         assert!(nurbs.stats.freeform_curve_count >= 4);
         assert!(nurbs.stats.polyline_count >= 10);
         assert!(nurbs.stats.point_count >= 60);
+    }
+
+    #[test]
+    fn parse_obj_bytes_handles_scientific_notation_inline_comments_and_wireframe_mode() {
+        let obj = b"# Header comment\r\n\
+o QuadTest\r\n\
+v -1.0e0 0.0 0.0 # inline comment\r\n\
+v +1.0e0 0.0 0.0#glued comment\r\n\
+v 1.0 2.0e0 0.0\r\n\
+v -1.0 2.0 0.0\r\n\
+vn 0.0 0.0 1.0\r\n\
+vt 0.0 0.0\r\n\
+vt 1.0 0.0\r\n\
+vt 1.0 1.0\r\n\
+vt 0.0 1.0\r\n\
+f 1/1/1 2/2/1 \\\r\n\
+  3/3/1 4/4/1\r\n";
+
+        let scene = parse_obj_bytes(
+            "QuadTest",
+            obj,
+            None,
+            ObjLoadOptions {
+                normalize_extent: None,
+                ..Default::default()
+            },
+        )
+        .expect("parse_obj_bytes");
+
+        assert_eq!(scene.stats.raw_positions, 4);
+        assert_eq!(scene.stats.triangle_count, 2);
+        assert_eq!(scene.submeshes.len(), 1);
+        assert_eq!(std::mem::size_of::<ObjVertex>(), 64);
+
+        let cam = ObjCamera::frame_scene(&scene);
+        let mut renderer = ObjWgpuRenderer::new(scene.clone());
+        for mode in ObjRenderMode::ALL {
+            let cfg = ObjRenderConfig {
+                width: 160,
+                height: 120,
+                mode,
+                ..Default::default()
+            };
+            let (gpu_rgba, tel) = renderer.render(&cam, &cfg).expect("gpu render");
+            assert_eq!(gpu_rgba.len(), (tel.width * tel.height * 4) as usize);
+            let cpu_rgba = render_obj_cpu_fallback(&scene, &cam, &cfg, 160, 120);
+            assert_eq!(cpu_rgba.len(), 160 * 120 * 4);
+            let bg = &cpu_rgba[0..4];
+            assert!(
+                cpu_rgba.as_chunks::<4>().0.iter().any(|px| px != bg),
+                "CPU fallback rendered flat image for {mode:?}"
+            );
+        }
     }
 }

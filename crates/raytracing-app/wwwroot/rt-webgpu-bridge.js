@@ -112,6 +112,54 @@ export function installRayTracingWebGpuBridge() {
             latestMs: 0,
             pendingScene: null,
         },
+
+        // Hardware 4x MSAA Reverse-Z Wavefront OBJ PBR Renderer resources
+        objGpu: {
+            shaderSource: null,
+            ready: false,
+            failed: false,
+            sceneGen: 0,
+            bglFrame: null,
+            bglMat: null,
+            pipeOpaque: null,
+            pipeTransparent: null,
+            pipeFloor: null,
+            pipeLines: null,
+            frameBuf: null,
+            bgFrame: null,
+            sampler: null,
+            defaultWhiteView: null,
+            defaultNormalView: null,
+            defaultBlackView: null,
+            defaultTextures: [],
+            sceneTextures: [],
+            materials: [],
+            vbuf: null,
+            ibuf: null,
+            batches: [],
+            curvesBuf: null,
+            curvesCount: 0,
+            pointsBuf: null,
+            pointsCount: 0,
+            wireBuf: null,
+            wireCount: 0,
+            width: 0,
+            height: 0,
+            paddedRow: 0,
+            msaaTex: null,
+            msaaView: null,
+            resolveTex: null,
+            resolveView: null,
+            depthTex: null,
+            depthView: null,
+            slots: [
+                { buf: null, busy: false },
+                { buf: null, busy: false },
+            ],
+            nextSlot: 0,
+            latestFrame: null,
+            latestMs: 0,
+        },
     };
 
     function createStorageBuffer(bytes) {
@@ -272,7 +320,18 @@ export function installRayTracingWebGpuBridge() {
             }
             const info = adapter.info || {};
             state.adapterName = info.description || info.device || info.architecture || "Browser WebGPU";
-            const device = await adapter.requestDevice();
+            const wantMaxBuf = Math.min(
+                adapter.limits?.maxBufferSize || 268435456,
+                512 * 1024 * 1024
+            );
+            let device;
+            try {
+                device = await adapter.requestDevice({
+                    requiredLimits: { maxBufferSize: wantMaxBuf },
+                });
+            } catch {
+                device = await adapter.requestDevice();
+            }
             state.device = device;
             state.queue = device.queue;
             state.uniformBuf = device.createBuffer({
@@ -312,6 +371,7 @@ export function installRayTracingWebGpuBridge() {
             }
             initUiEffectPipeline();
             initNanitePipeline();
+            initObjGpuPipeline();
         } catch (err) {
             console.warn("ProGPU Browser WebGPU RT fallback to CPU:", err);
             state.failed = true;
@@ -962,6 +1022,556 @@ export function installRayTracingWebGpuBridge() {
     globalThis.progpuNaniteLastMs = () => state.nanite.latestMs;
 
     // =========================================================================
+    // Browser WebGPU Hardware 4× MSAA Reverse-Z Wavefront OBJ PBR Renderer
+    // =========================================================================
+    function createMappedGpuBuffer(usage, bytes) {
+        const len = bytes ? bytes.byteLength : 0;
+        const size = Math.max(16, Math.ceil(len / 16) * 16);
+        const buf = state.device.createBuffer({
+            size,
+            usage,
+            mappedAtCreation: true,
+        });
+        if (len > 0) {
+            new Uint8Array(buf.getMappedRange(), 0, len).set(bytes);
+        }
+        buf.unmap();
+        return buf;
+    }
+
+    function createRgbaTexture(width, height, rgbaBytes) {
+        const w = Math.max(1, width >>> 0);
+        const h = Math.max(1, height >>> 0);
+        const tex = state.device.createTexture({
+            size: [w, h, 1],
+            format: "rgba8unorm",
+            usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+        });
+        state.queue.writeTexture(
+            { texture: tex },
+            rgbaBytes,
+            { bytesPerRow: w * 4, rowsPerImage: h },
+            [w, h, 1]
+        );
+        return { tex, view: tex.createView() };
+    }
+
+    function initObjGpuPipeline() {
+        const o = state.objGpu;
+        if (!state.ready || !o.shaderSource || o.ready) return;
+        try {
+            const dev = state.device;
+            const mod = dev.createShaderModule({ code: o.shaderSource });
+
+            o.bglFrame = dev.createBindGroupLayout({
+                entries: [
+                    {
+                        binding: 0,
+                        visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+                        buffer: { type: "uniform" },
+                    },
+                ],
+            });
+            o.bglMat = dev.createBindGroupLayout({
+                entries: [
+                    { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: "uniform" } },
+                    { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "float" } },
+                    { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "float" } },
+                    { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "float" } },
+                    { binding: 4, visibility: GPUShaderStage.FRAGMENT, sampler: { type: "filtering" } },
+                ],
+            });
+
+            const plMesh = dev.createPipelineLayout({ bindGroupLayouts: [o.bglFrame, o.bglMat] });
+            const plFrameOnly = dev.createPipelineLayout({ bindGroupLayouts: [o.bglFrame] });
+
+            // Compact 36-byte packed GPU vertex layout matching `GpuObjVertex`
+            const meshVbufLayout = {
+                arrayStride: 36,
+                stepMode: "vertex",
+                attributes: [
+                    { format: "float32x3", offset: 0, shaderLocation: 0 },
+                    { format: "float32x2", offset: 12, shaderLocation: 1 },
+                    { format: "snorm16x4", offset: 20, shaderLocation: 2 },
+                    { format: "snorm8x4", offset: 28, shaderLocation: 3 },
+                    { format: "unorm8x4", offset: 32, shaderLocation: 4 },
+                ],
+            };
+
+            const makeMeshPipe = (transparent) =>
+                dev.createRenderPipeline({
+                    layout: plMesh,
+                    vertex: {
+                        module: mod,
+                        entryPoint: "vs_mesh",
+                        buffers: [meshVbufLayout],
+                    },
+                    primitive: {
+                        topology: "triangle-list",
+                        frontFace: "ccw",
+                        cullMode: "none",
+                    },
+                    depthStencil: {
+                        format: "depth32float",
+                        depthWriteEnabled: !transparent,
+                        depthCompare: "greater-equal",
+                    },
+                    multisample: { count: 4 },
+                    fragment: {
+                        module: mod,
+                        entryPoint: "fs_mesh",
+                        targets: [
+                            {
+                                format: "rgba8unorm",
+                                blend: transparent
+                                    ? {
+                                          color: {
+                                              srcFactor: "src-alpha",
+                                              dstFactor: "one-minus-src-alpha",
+                                              operation: "add",
+                                          },
+                                          alpha: {
+                                              srcFactor: "one",
+                                              dstFactor: "one-minus-src-alpha",
+                                              operation: "add",
+                                          },
+                                      }
+                                    : undefined,
+                            },
+                        ],
+                    },
+                });
+
+            o.pipeOpaque = makeMeshPipe(false);
+            o.pipeTransparent = makeMeshPipe(true);
+
+            o.pipeFloor = dev.createRenderPipeline({
+                layout: plFrameOnly,
+                vertex: { module: mod, entryPoint: "vs_floor", buffers: [] },
+                primitive: { topology: "triangle-list" },
+                depthStencil: {
+                    format: "depth32float",
+                    depthWriteEnabled: true,
+                    depthCompare: "greater-equal",
+                },
+                multisample: { count: 4 },
+                fragment: {
+                    module: mod,
+                    entryPoint: "fs_floor",
+                    targets: [{ format: "rgba8unorm" }],
+                },
+            });
+
+            o.pipeLines = dev.createRenderPipeline({
+                layout: plFrameOnly,
+                vertex: {
+                    module: mod,
+                    entryPoint: "vs_overlay",
+                    buffers: [
+                        {
+                            arrayStride: 32,
+                            stepMode: "vertex",
+                            attributes: [
+                                { format: "float32x3", offset: 0, shaderLocation: 0 },
+                                { format: "float32x4", offset: 16, shaderLocation: 1 },
+                            ],
+                        },
+                    ],
+                },
+                primitive: { topology: "line-list" },
+                depthStencil: {
+                    format: "depth32float",
+                    depthWriteEnabled: false,
+                    depthCompare: "greater-equal",
+                },
+                multisample: { count: 4 },
+                fragment: {
+                    module: mod,
+                    entryPoint: "fs_overlay",
+                    targets: [
+                        {
+                            format: "rgba8unorm",
+                            blend: {
+                                color: {
+                                    srcFactor: "src-alpha",
+                                    dstFactor: "one-minus-src-alpha",
+                                    operation: "add",
+                                },
+                                alpha: {
+                                    srcFactor: "one",
+                                    dstFactor: "one-minus-src-alpha",
+                                    operation: "add",
+                                },
+                            },
+                        },
+                    ],
+                },
+            });
+
+            o.frameBuf = dev.createBuffer({
+                size: 112,
+                usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+            });
+            o.bgFrame = dev.createBindGroup({
+                layout: o.bglFrame,
+                entries: [{ binding: 0, resource: { buffer: o.frameBuf } }],
+            });
+
+            o.sampler = dev.createSampler({
+                addressModeU: "repeat",
+                addressModeV: "repeat",
+                addressModeW: "repeat",
+                magFilter: "linear",
+                minFilter: "linear",
+                mipmapFilter: "linear",
+            });
+
+            const tw = createRgbaTexture(1, 1, new Uint8Array([255, 255, 255, 255]));
+            const tn = createRgbaTexture(1, 1, new Uint8Array([128, 128, 255, 255]));
+            const tb = createRgbaTexture(1, 1, new Uint8Array([0, 0, 0, 255]));
+            o.defaultWhiteView = tw.view;
+            o.defaultNormalView = tn.view;
+            o.defaultBlackView = tb.view;
+            o.defaultTextures = [tw.tex, tn.tex, tb.tex];
+            o.ready = true;
+        } catch (err) {
+            o.failed = true;
+            console.warn("ProGPU Browser WebGPU OBJ PBR pipeline init failed:", err);
+        }
+    }
+
+    function ensureObjGpuTarget(width, height) {
+        const o = state.objGpu;
+        if (o.width === width && o.height === height && o.resolveTex) return;
+        o.msaaTex?.destroy();
+        o.resolveTex?.destroy();
+        o.depthTex?.destroy();
+        for (const slot of o.slots) {
+            if (slot.buf && !slot.busy) slot.buf.destroy();
+            slot.buf = null;
+            slot.busy = false;
+        }
+        const dev = state.device;
+        o.width = width;
+        o.height = height;
+        o.paddedRow = Math.ceil((width * 4) / 256) * 256;
+        o.msaaTex = dev.createTexture({
+            size: [width, height, 1],
+            sampleCount: 4,
+            format: "rgba8unorm",
+            usage: GPUTextureUsage.RENDER_ATTACHMENT,
+        });
+        o.msaaView = o.msaaTex.createView();
+        o.resolveTex = dev.createTexture({
+            size: [width, height, 1],
+            sampleCount: 1,
+            format: "rgba8unorm",
+            usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+        });
+        o.resolveView = o.resolveTex.createView();
+        o.depthTex = dev.createTexture({
+            size: [width, height, 1],
+            sampleCount: 4,
+            format: "depth32float",
+            usage: GPUTextureUsage.RENDER_ATTACHMENT,
+        });
+        o.depthView = o.depthTex.createView();
+        for (const slot of o.slots) {
+            slot.buf = dev.createBuffer({
+                size: o.paddedRow * height,
+                usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+            });
+        }
+    }
+
+    globalThis.progpuObjGpuInit = (wgslSource) => {
+        state.objGpu.shaderSource = wgslSource;
+        initObjGpuPipeline();
+    };
+
+    globalThis.progpuObjGpuReady = () => state.objGpu.ready;
+    globalThis.progpuObjGpuFailed = () => state.failed || state.objGpu.failed;
+    globalThis.progpuObjGpuAdapterName = () => state.adapterName;
+
+    globalThis.progpuObjGpuClearTextures = () => {
+        const o = state.objGpu;
+        for (const t of o.sceneTextures) {
+            t.tex.destroy();
+        }
+        o.sceneTextures = [];
+    };
+
+    globalThis.progpuObjGpuUploadTexture = (width, height, rgbaBytes) => {
+        const o = state.objGpu;
+        if (!o.ready) return false;
+        o.sceneTextures.push(createRgbaTexture(width, height, new Uint8Array(rgbaBytes)));
+        return true;
+    };
+
+    globalThis.progpuObjGpuUploadScene = (
+        vertices,
+        indices,
+        materials,
+        matTexIndices,
+        batches,
+        curves,
+        points
+    ) => {
+        const o = state.objGpu;
+        if (!o.ready) return false;
+        const dev = state.device;
+        try {
+        o.sceneGen++;
+
+        o.vbuf?.destroy();
+        o.ibuf?.destroy();
+        o.curvesBuf?.destroy();
+        o.pointsBuf?.destroy();
+        o.wireBuf?.destroy();
+        o.vbuf = null;
+        o.ibuf = null;
+        o.curvesBuf = null;
+        o.curvesCount = 0;
+        o.pointsBuf = null;
+        o.pointsCount = 0;
+        o.wireBuf = null;
+        o.wireCount = 0;
+        for (const m of o.materials) {
+            m.ubuf.destroy();
+        }
+        o.materials = [];
+
+        const MAT_STRIDE = 128;
+        const matCount = Math.floor(materials.byteLength / MAT_STRIDE);
+        for (let mi = 0; mi < matCount; mi++) {
+            const slice = materials.subarray(mi * MAT_STRIDE, (mi + 1) * MAT_STRIDE);
+            const ubuf = createMappedGpuBuffer(GPUBufferUsage.UNIFORM, slice);
+            const kdI = matTexIndices[mi * 3];
+            const bumpI = matTexIndices[mi * 3 + 1];
+            const keI = matTexIndices[mi * 3 + 2];
+            const kdView =
+                kdI !== 0xffffffff && o.sceneTextures[kdI]
+                    ? o.sceneTextures[kdI].view
+                    : o.defaultWhiteView;
+            const bumpView =
+                bumpI !== 0xffffffff && o.sceneTextures[bumpI]
+                    ? o.sceneTextures[bumpI].view
+                    : o.defaultNormalView;
+            const keView =
+                keI !== 0xffffffff && o.sceneTextures[keI]
+                    ? o.sceneTextures[keI].view
+                    : o.defaultBlackView;
+            const bg = dev.createBindGroup({
+                layout: o.bglMat,
+                entries: [
+                    { binding: 0, resource: { buffer: ubuf } },
+                    { binding: 1, resource: kdView },
+                    { binding: 2, resource: bumpView },
+                    { binding: 3, resource: keView },
+                    { binding: 4, resource: o.sampler },
+                ],
+            });
+            o.materials.push({ ubuf, bg });
+        }
+
+        if (vertices.byteLength > 0 && indices.byteLength > 0) {
+            o.vbuf = createMappedGpuBuffer(GPUBufferUsage.VERTEX, vertices);
+            o.ibuf = createMappedGpuBuffer(GPUBufferUsage.INDEX, indices);
+        }
+
+        o.batches = [];
+        for (let i = 0; i + 3 < batches.length; i += 4) {
+            o.batches.push({
+                matIdx: batches[i],
+                transparent: batches[i + 1] !== 0,
+                firstIndex: batches[i + 2],
+                indexCount: batches[i + 3],
+            });
+        }
+
+        if (curves.byteLength > 0) {
+            o.curvesBuf = createMappedGpuBuffer(GPUBufferUsage.VERTEX, curves);
+            o.curvesCount = Math.floor(curves.byteLength / 32);
+        }
+        if (points.byteLength > 0) {
+            o.pointsBuf = createMappedGpuBuffer(GPUBufferUsage.VERTEX, points);
+            o.pointsCount = Math.floor(points.byteLength / 32);
+        }
+        o.latestFrame = null;
+        return true;
+        } catch (err) {
+            o.failed = true;
+            console.warn("ProGPU Browser WebGPU OBJ scene upload failed:", err);
+            return false;
+        }
+    };
+
+    globalThis.progpuObjGpuUploadWireframe = (wireVerts) => {
+        const o = state.objGpu;
+        if (!o.ready) return false;
+        try {
+            o.wireBuf?.destroy();
+            o.wireBuf = null;
+            o.wireCount = 0;
+            if (wireVerts.byteLength > 0) {
+                o.wireBuf = createMappedGpuBuffer(GPUBufferUsage.VERTEX, wireVerts);
+                o.wireCount = Math.floor(wireVerts.byteLength / 32);
+            }
+            return true;
+        } catch (err) {
+            console.warn("ProGPU Browser WebGPU OBJ wireframe upload failed:", err);
+            return false;
+        }
+    };
+
+    globalThis.progpuObjGpuDispatch = (
+        frameUniforms,
+        width,
+        height,
+        showFloor,
+        showWireframe,
+        showCurves,
+        showPoints
+    ) => {
+        const o = state.objGpu;
+        if (!o.ready) return false;
+        ensureObjGpuTarget(width, height);
+
+        let slotIdx = o.nextSlot;
+        if (o.slots[slotIdx].busy) {
+            slotIdx = 1 - slotIdx;
+            if (o.slots[slotIdx].busy) return false;
+        }
+        const slot = o.slots[slotIdx];
+        o.nextSlot = 1 - slotIdx;
+
+        const t0 = performance.now();
+        state.queue.writeBuffer(o.frameBuf, 0, frameUniforms);
+
+        const enc = state.device.createCommandEncoder();
+        const pass = enc.beginRenderPass({
+            colorAttachments: [
+                {
+                    view: o.msaaView,
+                    resolveTarget: o.resolveView,
+                    loadOp: "clear",
+                    clearValue: { r: 0.11, g: 0.125, b: 0.155, a: 1.0 },
+                    storeOp: "discard",
+                },
+            ],
+            depthStencilAttachment: {
+                view: o.depthView,
+                depthLoadOp: "clear",
+                depthClearValue: 0.0,
+                depthStoreOp: "discard",
+            },
+        });
+
+        pass.setBindGroup(0, o.bgFrame);
+        if (showFloor) {
+            pass.setPipeline(o.pipeFloor);
+            pass.draw(6, 1, 0, 0);
+        }
+
+        if (o.vbuf && o.ibuf && o.batches.length > 0) {
+            pass.setVertexBuffer(0, o.vbuf);
+            pass.setIndexBuffer(o.ibuf, "uint32");
+
+            pass.setPipeline(o.pipeOpaque);
+            for (const b of o.batches) {
+                if (!b.transparent && o.materials[b.matIdx]) {
+                    pass.setBindGroup(1, o.materials[b.matIdx].bg);
+                    pass.drawIndexed(b.indexCount, 1, b.firstIndex, 0, 0);
+                }
+            }
+
+            let boundTrans = false;
+            for (const b of o.batches) {
+                if (b.transparent && o.materials[b.matIdx]) {
+                    if (!boundTrans) {
+                        pass.setPipeline(o.pipeTransparent);
+                        boundTrans = true;
+                    }
+                    pass.setBindGroup(1, o.materials[b.matIdx].bg);
+                    pass.drawIndexed(b.indexCount, 1, b.firstIndex, 0, 0);
+                }
+            }
+        }
+
+        const drawWire = showWireframe && o.wireBuf && o.wireCount > 0;
+        const drawCurves = showCurves && o.curvesBuf && o.curvesCount > 0;
+        const drawPts = showPoints && o.pointsBuf && o.pointsCount > 0;
+        if (drawWire || drawCurves || drawPts) {
+            pass.setPipeline(o.pipeLines);
+            if (drawWire) {
+                pass.setVertexBuffer(0, o.wireBuf);
+                pass.draw(o.wireCount, 1, 0, 0);
+            }
+            if (drawCurves) {
+                pass.setVertexBuffer(0, o.curvesBuf);
+                pass.draw(o.curvesCount, 1, 0, 0);
+            }
+            if (drawPts) {
+                pass.setVertexBuffer(0, o.pointsBuf);
+                pass.draw(o.pointsCount, 1, 0, 0);
+            }
+        }
+        pass.end();
+
+        const staging = slot.buf;
+        const paddedRow = o.paddedRow;
+        const dispatchGen = o.sceneGen;
+        enc.copyTextureToBuffer(
+            { texture: o.resolveTex },
+            { buffer: staging, bytesPerRow: paddedRow, rowsPerImage: height },
+            [width, height, 1]
+        );
+        state.queue.submit([enc.finish()]);
+
+        slot.busy = true;
+        staging
+            .mapAsync(GPUMapMode.READ)
+            .then(() => {
+                if (slot.buf !== staging) {
+                    staging.unmap();
+                    staging.destroy();
+                    return;
+                }
+                const mapped = new Uint8Array(staging.getMappedRange());
+                const out = new Uint8Array(width * height * 4);
+                const rowBytes = width * 4;
+                if (paddedRow === rowBytes) {
+                    out.set(mapped.subarray(0, out.length));
+                } else {
+                    for (let y = 0; y < height; y++) {
+                        out.set(
+                            mapped.subarray(y * paddedRow, y * paddedRow + rowBytes),
+                            y * rowBytes
+                        );
+                    }
+                }
+                staging.unmap();
+                if (o.sceneGen === dispatchGen) {
+                    o.latestFrame = out;
+                    o.latestMs = performance.now() - t0;
+                }
+                slot.busy = false;
+            })
+            .catch(() => {
+                slot.busy = false;
+            });
+        return true;
+    };
+
+    globalThis.progpuObjGpuTakeFrame = () => {
+        const f = state.objGpu.latestFrame;
+        state.objGpu.latestFrame = null;
+        return f;
+    };
+
+    globalThis.progpuObjGpuLastMs = () => state.objGpu.latestMs;
+
+    // =========================================================================
     // Browser Wavefront OBJ / MTL / Texture File Picker & Drag-and-Drop Bridge
     // =========================================================================
     const objImportState = {
@@ -1013,7 +1623,7 @@ export function installRayTracingWebGpuBridge() {
         }
         if (!objFile) return;
 
-        const objText = await objFile.text();
+        const objBytes = new Uint8Array(await objFile.arrayBuffer());
         const mtls = [];
         for (const mf of mtlFiles) {
             mtls.push({ name: mf.name, text: await mf.text() });
@@ -1027,7 +1637,7 @@ export function installRayTracingWebGpuBridge() {
         }
         objImportState.pending = {
             name: objFile.name,
-            objText,
+            objBytes,
             mtls,
             textures,
         };
@@ -1075,7 +1685,8 @@ export function installRayTracingWebGpuBridge() {
 
     globalThis.progpuObjHasPendingImport = () => objImportState.pending !== null;
     globalThis.progpuObjPendingName = () => objImportState.pending?.name ?? "";
-    globalThis.progpuObjPendingObjText = () => objImportState.pending?.objText ?? "";
+    globalThis.progpuObjPendingObjBytes = () => objImportState.pending?.objBytes ?? null;
+    globalThis.progpuObjPendingObjText = () => "";
     globalThis.progpuObjPendingMtlCount = () => objImportState.pending?.mtls.length ?? 0;
     globalThis.progpuObjPendingMtlName = (i) => objImportState.pending?.mtls[i]?.name ?? "";
     globalThis.progpuObjPendingMtlText = (i) => objImportState.pending?.mtls[i]?.text ?? "";
