@@ -3,20 +3,16 @@
 
 use bytemuck::{Pod, Zeroable};
 
-/// GPU-aligned Wavefront OBJ vertex (64 bytes = 4 × `vec4<f32>`).
+/// Compact GPU-friendly Wavefront OBJ vertex (64 bytes = 4 × `vec4<f32>`).
 ///
-/// Directly uploadable to `wgpu` vertex buffers while carrying full position, smooth/faceted
-/// normal, texture coordinates, Gram-Schmidt orthogonalized tangent + bitangent handedness,
-/// and per-vertex RGB color (`v x y z r g b`).
+/// Carries full position, smooth/faceted normal, texture coordinates, Gram-Schmidt orthogonalized
+/// tangent + bitangent handedness, and per-vertex RGB color (`v x y z r g b`).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 pub struct ObjVertex {
     pub position: [f32; 3],
-    pub pad0: f32,
     pub normal: [f32; 3],
-    pub pad1: f32,
     pub uv: [f32; 2],
-    pub uv_pad: [f32; 2],
     /// `[tx, ty, tz, bitangent_sign (+1 or -1)]`
     pub tangent: [f32; 4],
     /// Per-vertex linear/sRGB color (`[1, 1, 1, 1]` when unspecified in OBJ).
@@ -27,11 +23,8 @@ impl Default for ObjVertex {
     fn default() -> Self {
         Self {
             position: [0.0; 3],
-            pad0: 0.0,
             normal: [0.0, 1.0, 0.0],
-            pad1: 0.0,
             uv: [0.0; 2],
-            uv_pad: [0.0; 2],
             tangent: [1.0, 0.0, 0.0, 1.0],
             color: [1.0, 1.0, 1.0, 1.0],
         }

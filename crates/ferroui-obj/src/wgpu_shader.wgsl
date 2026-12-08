@@ -36,8 +36,8 @@ struct MaterialUniforms {
 
 struct MeshVsIn {
     @location(0) position: vec3<f32>,
-    @location(1) normal: vec3<f32>,
-    @location(2) uv: vec2<f32>,
+    @location(1) uv: vec2<f32>,
+    @location(2) normal: vec4<f32>,
     @location(3) tangent: vec4<f32>,
     @location(4) color: vec4<f32>,
 };
@@ -65,7 +65,7 @@ fn vs_mesh(in: MeshVsIn) -> MeshVsOut {
     var out: MeshVsOut;
     out.clip_pos = frame.view_proj * vec4<f32>(in.position, 1.0);
     out.world_pos = in.position;
-    out.world_n = normalize(in.normal);
+    out.world_n = normalize(in.normal.xyz);
     out.uv = in.uv;
     out.tangent = in.tangent;
     out.vtx_color = in.color;

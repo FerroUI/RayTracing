@@ -2165,7 +2165,13 @@ impl RayTracingStudio {
             return;
         }
         let name = browser_obj_bridge::pending_name();
-        let obj_text = browser_obj_bridge::pending_obj_text();
+        let obj_val = browser_obj_bridge::pending_obj_bytes();
+        let mut obj_bytes = Vec::new();
+        if !obj_val.is_null() && !obj_val.is_undefined() {
+            let arr = js_sys::Uint8Array::new(&obj_val);
+            obj_bytes.resize(arr.length() as usize, 0);
+            arr.copy_to(&mut obj_bytes);
+        }
         let mut resolver = ferroui_obj::MemoryAssetResolver::new();
         let mtl_count = browser_obj_bridge::pending_mtl_count();
         for i in 0..mtl_count {
@@ -2201,12 +2207,12 @@ impl RayTracingStudio {
         }
         browser_obj_bridge::clear_pending();
 
-        if obj_text.is_empty() {
+        if obj_bytes.is_empty() {
             return;
         }
-        let scene = match ferroui_obj::parse_obj_str(
+        let scene = match ferroui_obj::parse_obj_bytes(
             &name,
-            &obj_text,
+            &obj_bytes,
             Some(&resolver),
             ObjLoadOptions::default(),
         ) {
@@ -5303,9 +5309,14 @@ impl RayTracingStudio {
                 if st.obj_auto_orbit {
                     st.obj_camera.orbit(1.6, 0.0);
                 }
+                let browser_pending = st
+                    .obj_renderer
+                    .as_ref()
+                    .is_some_and(ObjWgpuRenderer::needs_tick);
                 let moving = st.obj_auto_orbit
                     || st.obj_drag_action != DragAction::None
                     || need_init
+                    || browser_pending
                     || st.obj_last_telemetry.is_none();
                 (moving, false, None)
             } else {
@@ -5709,8 +5720,8 @@ mod browser_obj_bridge {
         #[wasm_bindgen(js_name = progpuObjPendingName)]
         pub fn pending_name() -> String;
 
-        #[wasm_bindgen(js_name = progpuObjPendingObjText)]
-        pub fn pending_obj_text() -> String;
+        #[wasm_bindgen(js_name = progpuObjPendingObjBytes)]
+        pub fn pending_obj_bytes() -> JsValue;
 
         #[wasm_bindgen(js_name = progpuObjPendingMtlCount)]
         pub fn pending_mtl_count() -> u32;

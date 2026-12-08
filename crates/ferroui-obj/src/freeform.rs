@@ -329,11 +329,8 @@ pub fn tessellate_surface(
             let t = normalize3(du);
             verts.push(ObjVertex {
                 position: p,
-                pad0: 0.0,
                 normal: n,
-                pad1: 0.0,
                 uv: [fu, if flip_v { 1.0 - fv } else { fv }],
-                uv_pad: [0.0; 2],
                 tangent: [t[0], t[1], t[2], 1.0],
                 color: [1.0, 1.0, 1.0, 1.0],
             });
