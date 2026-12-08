@@ -20,16 +20,15 @@ use crate::timeline::{StudioTimelineBar, TimelineCallbacks};
 use crate::viewport::ViewportPresenter;
 use crate::viewport_overlay::StudioViewportChrome;
 use ferroui_base::input::{
-    ContextRequestedEventArgs, InputElement, Key, KeyEventArgs, KeyModifiers,
-    PointerCaptureLostEventArgs, PointerEventArgs, PointerPressedEventArgs,
-    PointerReleasedEventArgs, PointerWheelEventArgs,
+    InputElement, Key, KeyEventArgs, KeyModifiers, MouseButton, PointerCaptureLostEventArgs,
+    PointerEventArgs, PointerPressedEventArgs, PointerReleasedEventArgs, PointerWheelEventArgs,
 };
 use ferroui_base::layout::{HorizontalAlignment, VerticalAlignment};
 use ferroui_base::media::{Color, FontWeight, Stretch};
 use ferroui_base::threading::DispatcherTimer;
-use ferroui_base::{CornerRadius, Ref, Thickness};
+use ferroui_base::{CornerRadius, Rect, Ref, Thickness};
 use ferroui_controls::{
-    Border, Button, CheckBox, ColumnDefinition, ContextMenu, Control, Grid, GridLength, Image,
+    Border, Button, CheckBox, ColumnDefinition, Control, Grid, GridLength, Image, MenuFlyout,
     RowDefinition, ScrollViewer, Slider, StackPanel, TextBlock, TextBox, ToolTip, WrapPanel,
 };
 use ferroui_nanite::{
@@ -199,7 +198,7 @@ pub struct RayTracingStudio {
     // Viewports
     viewport_3d_stage: Ref<Border>,
     viewport_3d_image: Ref<Image>,
-    viewport_context_menu: Ref<ContextMenu>,
+    viewport_context_menu: Ref<MenuFlyout>,
     viewport_uifx_stage: Ref<Border>,
     viewport_uifx_image: Ref<Image>,
     viewport_nanite_stage: Ref<Border>,
@@ -493,13 +492,13 @@ impl RayTracingStudio {
 
         // Modeling Toolkit (classic 3D DCC production toolkit: Transform, Mesh Ops, Primitives, Shaders, OBJ)
         let mtk_stack = StackPanel::new();
-        mtk_stack.set_spacing(6.0);
+        mtk_stack.set_spacing(4.0);
 
         let make_mtk_btn = |text: &str, cmd: StudioRibbonCommand| -> Ref<Button> {
             let b = studio_button(text);
-            b.set_margin(Thickness::new(0.0, 0.0, 3.0, 3.0));
-            b.set_padding(Thickness::new(7.0, 3.0, 7.0, 3.0));
-            b.set_font_size(11.0);
+            b.set_margin(Thickness::new(0.0, 0.0, 3.0, 2.0));
+            b.set_padding(Thickness::new(5.0, 2.0, 5.0, 2.0));
+            b.set_font_size(10.5);
             let cb = ribbon_dispatch.clone();
             b.click(move |_, _| cb(cmd.clone()));
             b
@@ -507,7 +506,7 @@ impl RayTracingStudio {
 
         // 1. Transform Tools section
         let mtk_transform_body = StackPanel::new();
-        mtk_transform_body.set_spacing(5.0);
+        mtk_transform_body.set_spacing(3.0);
         let mtk_tools_wrap = WrapPanel::new();
         let mut mtk_tool_buttons = Vec::new();
         for (tool, lbl) in [
@@ -610,7 +609,7 @@ impl RayTracingStudio {
         ));
 
         let modeling_toolkit_scroll = ScrollViewer::new();
-        modeling_toolkit_scroll.set_padding(Thickness::uniform(6.0));
+        modeling_toolkit_scroll.set_padding(Thickness::uniform(5.0));
         modeling_toolkit_scroll.set_background(Some(brush(STUDIO_PANEL_BG)));
         modeling_toolkit_scroll.set_content(Some(Control::boxed(mtk_stack)));
 
@@ -636,7 +635,6 @@ impl RayTracingStudio {
         viewport_3d_stage.set_border_brush(Some(brush(Color::from_rgb(0x16, 0x19, 0x1E))));
         viewport_3d_stage.set_border_thickness(Thickness::uniform(1.0));
         viewport_3d_stage.set_clip_to_bounds(true);
-        viewport_3d_stage.set_context_menu(Some(viewport_context_menu.clone()));
         viewport_3d_stage.set_child(Some(vp_stage_layers.upcast::<Control>()));
 
         let viewport_3d_pane = Grid::new();
@@ -4170,14 +4168,6 @@ impl RayTracingStudio {
 
     fn wire_viewport_3d_interaction(self: &Rc<Self>) {
         let stage = self.viewport_3d_stage.clone();
-        // Suppress default ContextRequested popup so RMB-drag dolly never accidentally pops the menu;
-        // clean quick right-clicks open `self.viewport_context_menu` explicitly on pointer release.
-        stage.add_handler(
-            InputElement::context_requested_event(),
-            move |_, e: &ContextRequestedEventArgs| {
-                e.set_handled(true);
-            },
-        );
         {
             let s = Rc::downgrade(self);
             stage.add_handler(
@@ -4347,14 +4337,17 @@ impl RayTracingStudio {
                     let bounds = studio.viewport_3d_stage.bounds();
                     let mods = e.key_modifiers();
 
+                    let is_rmb_release = e.initial_press_mouse_button() == MouseButton::Right;
                     let (was_left_click, was_right_click) = {
                         let Ok(mut st) = studio.state.try_borrow_mut() else {
                             e.pointer().capture(None);
                             return;
                         };
-                        let right_click = st.drag_action == DragAction::Dolly && !st.drag_moved;
+                        let right_click = (st.drag_action == DragAction::Dolly || is_rmb_release)
+                            && !st.drag_moved;
                         let left_click = st.drag_action != DragAction::None
                             && st.drag_action != DragAction::Dolly
+                            && !is_rmb_release
                             && !st.drag_moved;
                         st.drag_action = DragAction::None;
                         st.press_pos = None;
@@ -4365,7 +4358,11 @@ impl RayTracingStudio {
 
                     if was_right_click {
                         let stage_ctrl: Ref<Control> = studio.viewport_3d_stage.clone().upcast();
-                        studio.viewport_context_menu.open_at(Some(&stage_ctrl));
+                        let anchor = Rect::new(pt.position.x, pt.position.y, 1.0, 1.0);
+                        let _ = studio
+                            .viewport_context_menu
+                            .show_at_rect_core(&stage_ctrl, anchor);
+                        e.set_handled(true);
                     } else if was_left_click && bounds.width > 10.0 && bounds.height > 10.0 {
                         studio.handle_viewport_click(
                             pt.position.x as f32,

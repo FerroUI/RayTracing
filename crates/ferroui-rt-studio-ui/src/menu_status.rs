@@ -7,7 +7,7 @@
 //! - **Row 2**: Compact 3D Workstation Status Line (`Menu Set ComboBox`, File/History vector
 //!   buttons, Snap & Ray-Feature `ToggleButton`s, Render Quick Cluster, Workspace `ComboBox`,
 //!   and live-synced Right-Edge Sidebar Panel `ToggleButton`s).
-//! - **Viewport Context Menu**: Native FerroUI `ContextMenu` opened on clean viewport right-click.
+//! - **Viewport Context Menu**: Native WinUI 3 `MenuFlyout` opened at the cursor on clean right-click.
 
 use crate::dock_layout::{
     DOCK_ID_ATTRIBUTE_EDITOR, DOCK_ID_CHANNEL_BOX, DOCK_ID_MODELING_TOOLKIT, DOCK_ID_OUTLINER,
@@ -26,8 +26,8 @@ use ferroui_controls::platform::{
 };
 use ferroui_controls::primitives::ToggleButton;
 use ferroui_controls::{
-    Border, ColumnDefinition, ComboBox, ContextMenu, Control, Grid, GridLength, Menu, MenuItem,
-    MenuItemToggleType, PlacementMode,
+    Border, ColumnDefinition, ComboBox, Control, Grid, GridLength, Menu, MenuFlyout, MenuItem,
+    MenuItemToggleType,
 };
 use ferroui_nanite::{NanitePresetScene, NaniteVisualizationMode};
 use ferroui_obj::{ObjRenderMode, ObjSamplePreset};
@@ -289,26 +289,14 @@ pub(crate) fn menu_radio_item(
     item
 }
 
-/// Build the classic 3D DCC viewport right-click `ContextMenu` (snappy cascading submenus,
-/// right-aligned shortcuts, modeling/shading/camera actions).
+/// Build the classic 3D DCC viewport right-click `MenuFlyout` (snappy cascading submenus,
+/// right-aligned shortcuts, modeling/shading/camera actions, click-through-free outside dismiss).
 pub(crate) fn build_viewport_context_menu(
     dispatch: Rc<dyn Fn(StudioRibbonCommand)>,
-) -> Ref<ContextMenu> {
+) -> Ref<MenuFlyout> {
     let fs = 11.5;
-    let overrides = StudioMenuInteractionOverrides::new();
-    let delay_run: ferroui_controls::platform::MenuDelayRun = Rc::new(|action, delay| {
-        let clamped = delay.min(Duration::from_millis(120));
-        DispatcherTimer::run_once(action, clamped, DispatcherPriority::default()).detach();
-    });
-    let interaction = DefaultMenuInteractionHandler::with_overrides(
-        true,
-        InputManager::instance(),
-        delay_run,
-        overrides,
-    );
-    let cm = ContextMenu::with_interaction_handler(interaction);
-    cm.set_placement(PlacementMode::Pointer);
-    cm.set_font_size(fs);
+    let cm = MenuFlyout::new();
+    cm.set_overlay_dismiss_event_pass_through(false);
 
     let add_cm_item = |mi: Ref<MenuItem>| {
         cm.items().add(Some(Control::boxed(mi)));
