@@ -355,13 +355,20 @@ pub fn render_cpu_nanite(
 
                 match config.vis_mode {
                     NaniteVisualizationMode::Clusters => {
-                        let base = nanite_pastel_color(vc.instance_idx * 977 + vc.cluster_idx * 31);
+                        let base = nanite_pastel_color(
+                            vc.instance_idx
+                                .wrapping_mul(977)
+                                .wrapping_add(vc.cluster_idx.wrapping_mul(31)),
+                        );
                         let s = 0.55 + 0.45 * ndl;
                         [base[0] * s, base[1] * s, base[2] * s]
                     }
                     NaniteVisualizationMode::Triangles => {
                         let base = nanite_pastel_color(
-                            vc.instance_idx * 131_071 + vc.cluster_idx * 131 + tri_id as u32,
+                            vc.instance_idx
+                                .wrapping_mul(131_071)
+                                .wrapping_add(vc.cluster_idx.wrapping_mul(131))
+                                .wrapping_add(tri_id as u32),
                         );
                         let s = 0.60 + 0.40 * ndl;
                         [base[0] * s, base[1] * s, base[2] * s]
@@ -399,7 +406,8 @@ pub fn render_cpu_nanite(
                         [d, d * 0.95, d * 0.90]
                     }
                     NaniteVisualizationMode::Instances => {
-                        let ic = nanite_pastel_color(vc.instance_idx * 73 + 5);
+                        let ic =
+                            nanite_pastel_color(vc.instance_idx.wrapping_mul(73).wrapping_add(5));
                         let s = 0.55 + 0.45 * ndl;
                         [ic[0] * s, ic[1] * s, ic[2] * s]
                     }

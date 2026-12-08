@@ -346,12 +346,13 @@ impl NaniteMeshBuilder {
 }
 
 #[inline]
-fn expand_bits_u10(mut v: u32) -> u32 {
-    v = (v * 0x0001_0001) & 0xFF00_00FF;
-    v = (v * 0x0000_0101) & 0x0F00_F00F;
-    v = (v * 0x0000_0011) & 0xC30C_30C3;
-    v = (v * 0x0000_0005) & 0x4924_9249;
-    v
+fn expand_bits_u10(v: u32) -> u32 {
+    let mut x = v & 0x3FF;
+    x = (x | (x << 16)) & 0x0300_00FF;
+    x = (x | (x << 8)) & 0x0300_F00F;
+    x = (x | (x << 4)) & 0x030C_30C3;
+    x = (x | (x << 2)) & 0x0924_9249;
+    x
 }
 
 #[inline]
