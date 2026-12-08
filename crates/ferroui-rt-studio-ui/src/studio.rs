@@ -59,10 +59,11 @@ use ferroui_theme_studio::tokens::{
     STUDIO_BADGE_PURPLE, STUDIO_BORDER_STRONG, STUDIO_BORDER_SUBTLE, STUDIO_BTN_DISABLED,
     STUDIO_BTN_IDLE, STUDIO_CHROME_BG, STUDIO_CHROME_DIM, STUDIO_DANGER, STUDIO_HEADER_BG,
     STUDIO_INPUT_BG, STUDIO_LIVE_GREEN, STUDIO_PANEL_ALT, STUDIO_PANEL_BG, STUDIO_TEXT_BRIGHT,
-    STUDIO_TEXT_MUTED, STUDIO_TEXT_PRIMARY, STUDIO_TEXT_SECONDARY, STUDIO_VIEWPORT_BG, brush,
+    STUDIO_TEXT_PRIMARY, STUDIO_TEXT_SECONDARY, STUDIO_VIEWPORT_BG, STUDIO_VIS_OFF, STUDIO_VIS_ON,
+    brush,
 };
 use ferroui_theme_studio::widgets::{
-    boxed_text, compact_slider, h_divider, h_strip, label, mono_label, studio_button,
+    compact_slider, h_divider, h_strip, label, mono_label, studio_button, studio_checkbox,
     studio_frame_layout, toolbox_icon_button, wrapped_label,
 };
 use ferroui_treedatagrid_core::{HierarchicalTreeDataGridSource, IndexPath};
@@ -243,6 +244,7 @@ pub struct RayTracingStudio {
 
     // Attribute Editor Node History Tabs & TreeDataGrid controls
     ae_node_tab_btn: Ref<Button>,
+    ae_node_tab_lbl: Ref<TextBlock>,
     ae_section_buttons: Vec<(usize, Ref<Button>)>,
     ae_grid_source: Rc<HierarchicalTreeDataGridSource<PropertyRow>>,
     mat_kind_buttons: Vec<(MaterialKind, Ref<Button>)>,
@@ -574,10 +576,10 @@ impl RayTracingStudio {
         uifx_bar.set_background(Some(brush(STUDIO_CHROME_BG)));
         uifx_bar.set_border_brush(Some(brush(STUDIO_BORDER_STRONG)));
         uifx_bar.set_border_thickness(Thickness::new(0.0, 0.0, 0.0, 1.0));
-        uifx_bar.set_padding(Thickness::new(8.0, 4.0, 8.0, 4.0));
+        uifx_bar.set_padding(Thickness::new(8.0, 3.0, 8.0, 3.0));
         uifx_bar.set_child(Some(
             mono_label(
-                "UI RT Effects  ·  Move cursor over canvas to steer 3D optical glass lens & area light  ·  Select modes in UI RT Effects ribbon tab or Attribute Editor",
+                "UI RT Effects  ·  Move cursor to steer 3D optical lens & area light  ·  Modes in shelf or Attribute Editor",
                 10.5,
                 STUDIO_TEXT_PRIMARY,
             )
@@ -613,10 +615,10 @@ impl RayTracingStudio {
         nanite_bar.set_background(Some(brush(STUDIO_CHROME_BG)));
         nanite_bar.set_border_brush(Some(brush(STUDIO_BORDER_STRONG)));
         nanite_bar.set_border_thickness(Thickness::new(0.0, 0.0, 0.0, 1.0));
-        nanite_bar.set_padding(Thickness::new(8.0, 4.0, 8.0, 4.0));
+        nanite_bar.set_padding(Thickness::new(8.0, 3.0, 8.0, 3.0));
         nanite_bar.set_child(Some(
             mono_label(
-                "Nanite Virtualized Micropolygon Geometry  ·  LMB Orbit · Shift+LMB/MMB Pan · Wheel/RMB Dolly  ·  128-Tri Cluster DAG + GPU-Driven Indirect SW/HW Raster + Hi-Z",
+                "Nanite Virtualized Geometry  ·  LMB Orbit · Shift+LMB Pan · Wheel Dolly  ·  128-Tri Cluster DAG + Hi-Z",
                 10.5,
                 STUDIO_TEXT_PRIMARY,
             )
@@ -685,10 +687,10 @@ impl RayTracingStudio {
         obj_bar.set_background(Some(brush(STUDIO_CHROME_BG)));
         obj_bar.set_border_brush(Some(brush(STUDIO_BORDER_STRONG)));
         obj_bar.set_border_thickness(Thickness::new(0.0, 0.0, 0.0, 1.0));
-        obj_bar.set_padding(Thickness::new(8.0, 4.0, 8.0, 4.0));
+        obj_bar.set_padding(Thickness::new(8.0, 3.0, 8.0, 3.0));
         obj_bar.set_child(Some(
             mono_label(
-                "Wavefront OBJ / MTL (wgpu 31 4× MSAA PBR)  ·  LMB Orbit · Shift+LMB/MMB Pan · Wheel/RMB Dolly  ·  Drop .obj/.mtl/textures or click Import .OBJ",
+                "Wavefront OBJ / MTL (4× MSAA PBR)  ·  LMB Orbit · Shift+LMB Pan · Wheel Dolly  ·  Drop .obj/.mtl",
                 10.5,
                 STUDIO_TEXT_PRIMARY,
             )
@@ -825,19 +827,15 @@ impl RayTracingStudio {
         let extrude_sl = compact_slider(0.3, 3.0, 1.0);
         let (extrude_cell, extrude_lbl) = slider_editor_cell(extrude_sl.clone(), "1.00", 46.0);
 
-        let cb_visible_cb = CheckBox::new();
-        cb_visible_cb.set_content(Some(boxed_text("Visible")));
-        cb_visible_cb.set_is_checked(Some(true));
-        let cb_smooth_cb = CheckBox::new();
-        cb_smooth_cb.set_content(Some(boxed_text("Smooth")));
-        cb_smooth_cb.set_is_checked(Some(true));
+        let cb_visible_cb = studio_checkbox("Visible", true);
+        let cb_smooth_cb = studio_checkbox("Smooth", true);
 
         let channel_box_grid = build_property_tree_grid(
             "Channel",
             "Value",
             vec![
                 PropertyRow::section(
-                    "TRANSFORM",
+                    "Transform",
                     "TRS",
                     vec![
                         PropertyRow::item("Translate X", Some(STUDIO_AXIS_X), pos_x_cell),
@@ -850,7 +848,7 @@ impl RayTracingStudio {
                     ],
                 ),
                 PropertyRow::section(
-                    "INPUTS",
+                    "Inputs",
                     "Poly",
                     vec![
                         PropertyRow::item("Subdivisions", None, subdiv_cell),
@@ -860,7 +858,7 @@ impl RayTracingStudio {
                     ],
                 ),
                 PropertyRow::section(
-                    "SHAPES",
+                    "Shapes",
                     "DAG",
                     vec![
                         PropertyRow::item("Visibility", None, cb_visible_cb.clone().upcast()),
@@ -885,21 +883,21 @@ impl RayTracingStudio {
                     .add(ColumnDefinition::with_width(GridLength::star()));
 
                 let v_btn = studio_button("V");
-                v_btn.set_width(20.0);
-                v_btn.set_height(18.0);
+                v_btn.set_width(18.0);
+                v_btn.set_height(16.0);
                 v_btn.set_padding(Thickness::uniform(0.0));
-                v_btn.set_font_size(9.5);
-                v_btn.set_font_weight(FontWeight::Bold);
+                v_btn.set_font_size(9.0);
+                v_btn.set_font_weight(FontWeight::SemiBold);
                 v_btn.set_background(Some(brush(if is_on {
-                    STUDIO_LIVE_GREEN
+                    STUDIO_VIS_ON
                 } else {
-                    STUDIO_BTN_IDLE
+                    STUDIO_VIS_OFF
                 })));
 
                 let r_badge = Border::new();
-                r_badge.set_width(18.0);
-                r_badge.set_height(18.0);
-                r_badge.set_margin(Thickness::new(2.0, 0.0, 4.0, 0.0));
+                r_badge.set_width(16.0);
+                r_badge.set_height(16.0);
+                r_badge.set_margin(Thickness::new(2.0, 0.0, 5.0, 0.0));
                 r_badge.set_background(Some(brush(STUDIO_INPUT_BG)));
                 r_badge.set_border_brush(Some(brush(STUDIO_BORDER_STRONG)));
                 r_badge.set_border_thickness(Thickness::uniform(1.0));
@@ -929,7 +927,7 @@ impl RayTracingStudio {
                 row.children().add(name_lbl);
 
                 let b = Border::new();
-                b.set_padding(Thickness::new(5.0, 2.0, 5.0, 2.0));
+                b.set_padding(Thickness::new(6.0, 3.0, 6.0, 3.0));
                 b.set_border_brush(Some(brush(STUDIO_BORDER_SUBTLE)));
                 b.set_border_thickness(Thickness::new(0.0, 0.0, 0.0, 1.0));
                 b.set_background(Some(brush(STUDIO_PANEL_BG)));
@@ -943,7 +941,13 @@ impl RayTracingStudio {
         layers_header.set_border_thickness(Thickness::new(0.0, 1.0, 0.0, 1.0));
         layers_header.set_padding(Thickness::new(6.0, 3.0, 6.0, 3.0));
         layers_header.set_child(Some(
-            label("DISPLAY LAYERS", 10.0, FontWeight::Bold, STUDIO_TEXT_BRIGHT).upcast::<Control>(),
+            label(
+                "Display Layers",
+                10.5,
+                FontWeight::SemiBold,
+                STUDIO_TEXT_BRIGHT,
+            )
+            .upcast::<Control>(),
         ));
 
         let (layer_geom_row, layer_geom_vis_btn) =
@@ -1057,9 +1061,7 @@ impl RayTracingStudio {
             uifx_modes_wrap.children().add(b.clone());
             uifx_mode_buttons.push((m, b));
         }
-        let uifx_anim_cb = CheckBox::new();
-        uifx_anim_cb.set_content(Some(boxed_text("Animate Backdrop")));
-        uifx_anim_cb.set_is_checked(Some(true));
+        let uifx_anim_cb = studio_checkbox("Animate Backdrop", true);
         let uifx_ior_sl = compact_slider(1.05, 2.40, ui_fx_params.ior as f64);
         let (uifx_ior_cell, uifx_ior_lbl) = slider_editor_cell(
             uifx_ior_sl.clone(),
@@ -1144,21 +1146,25 @@ impl RayTracingStudio {
             44.0,
         );
 
-        let nanite_freeze_cb = CheckBox::new();
-        nanite_freeze_cb.set_content(Some(boxed_text("Freeze Culling Camera")));
-        nanite_freeze_cb.set_is_checked(Some(nanite_config.freeze_culling_camera));
-        let nanite_hiz_cb = CheckBox::new();
-        nanite_hiz_cb.set_content(Some(boxed_text("Temporal Hi-Z Occlusion")));
-        nanite_hiz_cb.set_is_checked(Some(nanite_config.enable_hiz_occlusion));
-        let nanite_cone_cb = CheckBox::new();
-        nanite_cone_cb.set_content(Some(boxed_text("Cluster Normal-Cone Cull")));
-        nanite_cone_cb.set_is_checked(Some(nanite_config.enable_cone_culling));
-        let nanite_orbit_cb = CheckBox::new();
-        nanite_orbit_cb.set_content(Some(boxed_text("Auto Orbit Camera")));
-        nanite_orbit_cb.set_is_checked(Some(false));
+        let nanite_freeze_cb =
+            studio_checkbox("Freeze Culling Camera", nanite_config.freeze_culling_camera);
+        let nanite_hiz_cb = studio_checkbox(
+            "Temporal Hi-Z Occlusion",
+            nanite_config.enable_hiz_occlusion,
+        );
+        let nanite_cone_cb = studio_checkbox(
+            "Cluster Normal-Cone Cull",
+            nanite_config.enable_cone_culling,
+        );
+        let nanite_orbit_cb = studio_checkbox("Auto Orbit Camera", false);
 
         // Wavefront OBJ / MTL Attribute Editor controls
-        let obj_stats_lbl = mono_label("PBR_Showcase.obj (ready)", 10.0, STUDIO_TEXT_PRIMARY);
+        let obj_stats_lbl = wrapped_label(
+            "PBR_Showcase.obj (ready)",
+            10.5,
+            FontWeight::Normal,
+            STUDIO_TEXT_PRIMARY,
+        );
         let obj_import_btn = studio_button("Import .OBJ / .MTL File...");
         obj_import_btn.set_padding(Thickness::new(7.0, 3.0, 7.0, 3.0));
         obj_import_btn.set_font_size(10.5);
@@ -1186,18 +1192,11 @@ impl RayTracingStudio {
             obj_mode_buttons.push((mode, b));
         }
 
-        let obj_curves_cb = CheckBox::new();
-        obj_curves_cb.set_content(Some(boxed_text("Show Polylines & NURBS Curves")));
-        obj_curves_cb.set_is_checked(Some(obj_config.show_curves_and_lines));
-        let obj_points_cb = CheckBox::new();
-        obj_points_cb.set_content(Some(boxed_text("Show Point Clouds (p)")));
-        obj_points_cb.set_is_checked(Some(obj_config.show_points));
-        let obj_floor_cb = CheckBox::new();
-        obj_floor_cb.set_content(Some(boxed_text("Show Studio Grid Floor")));
-        obj_floor_cb.set_is_checked(Some(obj_config.show_studio_floor));
-        let obj_orbit_cb = CheckBox::new();
-        obj_orbit_cb.set_content(Some(boxed_text("Auto Orbit Turntable")));
-        obj_orbit_cb.set_is_checked(Some(false));
+        let obj_curves_cb =
+            studio_checkbox("Polylines & NURBS Curves", obj_config.show_curves_and_lines);
+        let obj_points_cb = studio_checkbox("Point Clouds (p)", obj_config.show_points);
+        let obj_floor_cb = studio_checkbox("Studio Grid Floor", obj_config.show_studio_floor);
+        let obj_orbit_cb = studio_checkbox("Auto Orbit Turntable", false);
 
         let obj_pipe_wrap = WrapPanel::new();
         let obj_send_rt_btn = studio_button("Send to Ray Tracer");
@@ -1226,7 +1225,7 @@ impl RayTracingStudio {
             "Control",
             vec![
                 PropertyRow::section(
-                    "SURFACE SHADER",
+                    "Surface Shader",
                     "PBR",
                     vec![
                         PropertyRow::item("Shader Type", None, mat_kind_wrap.upcast()),
@@ -1241,7 +1240,7 @@ impl RayTracingStudio {
                     ],
                 ),
                 PropertyRow::section(
-                    "LIGHTING & SKY",
+                    "Lighting & Sky",
                     "Rig",
                     vec![
                         PropertyRow::item("Light Rigs", None, light_rigs_wrap.upcast()),
@@ -1255,7 +1254,7 @@ impl RayTracingStudio {
                     ],
                 ),
                 PropertyRow::section(
-                    "UI RT OPTICS",
+                    "UI RT Optics",
                     "WGSL",
                     vec![
                         PropertyRow::item("Shader Mode", None, uifx_modes_wrap.upcast()),
@@ -1271,7 +1270,7 @@ impl RayTracingStudio {
                     ],
                 ),
                 PropertyRow::section(
-                    "NANITE VIRTUAL GEO",
+                    "Nanite Geometry",
                     "100M+",
                     vec![
                         PropertyRow::item("Scene Preset", None, nanite_scenes_wrap.upcast()),
@@ -1285,7 +1284,7 @@ impl RayTracingStudio {
                     ],
                 ),
                 PropertyRow::section(
-                    "WAVEFRONT OBJ / MTL",
+                    "Wavefront OBJ",
                     "wgpu",
                     vec![
                         PropertyRow::item("Active Asset", None, obj_stats_lbl.clone().upcast()),
@@ -1303,11 +1302,12 @@ impl RayTracingStudio {
             true,
         );
 
-        // Classic Attribute Editor Node-History Tab Strip (`[ NodeName ] [ StandardSurface ] [ StudioSky ] [ UI RT ] [ Nanite ]`)
+        // Classic Attribute Editor Node-History Tab Strip (uses TextBlock child so `_` in `Cube_09` is preserved!)
         let ae_tab_strip = h_strip(2.0);
-        let ae_node_tab_btn = studio_button("pSphere1");
+        let ae_node_tab_lbl = label("pSphere1", 10.0, FontWeight::SemiBold, STUDIO_TEXT_BRIGHT);
+        let ae_node_tab_btn = studio_button("");
+        ae_node_tab_btn.set_content(Some(Control::boxed(ae_node_tab_lbl.clone())));
         ae_node_tab_btn.set_padding(Thickness::new(6.0, 2.0, 6.0, 2.0));
-        ae_node_tab_btn.set_font_size(10.0);
         ae_node_tab_btn.set_background(Some(brush(STUDIO_ACCENT)));
         ae_tab_strip.children().add(ae_node_tab_btn.clone());
 
@@ -1358,8 +1358,8 @@ impl RayTracingStudio {
             (RayTracingBackendPreference::CpuReference, "CPU"),
         ] {
             let b = studio_button(lbl);
-            b.set_margin(Thickness::new(0.0, 0.0, 3.0, 3.0));
-            b.set_padding(Thickness::new(5.0, 2.0, 5.0, 2.0));
+            b.set_margin(Thickness::new(0.0, 0.0, 2.0, 2.0));
+            b.set_padding(Thickness::new(4.5, 2.0, 4.5, 2.0));
             b.set_font_size(10.0);
             tier_wrap.children().add(b.clone());
             tier_buttons.push((pref, b));
@@ -1369,8 +1369,8 @@ impl RayTracingStudio {
         let mut res_buttons = Vec::new();
         for (w, h) in [(480, 300), (640, 400), (800, 500), (1024, 640), (1280, 720)] {
             let b = studio_button(&format!("{w}×{h}"));
-            b.set_margin(Thickness::new(0.0, 0.0, 3.0, 3.0));
-            b.set_padding(Thickness::new(5.0, 2.0, 5.0, 2.0));
+            b.set_margin(Thickness::new(0.0, 0.0, 2.0, 2.0));
+            b.set_padding(Thickness::new(4.5, 2.0, 4.5, 2.0));
             b.set_font_size(10.0);
             res_wrap.children().add(b.clone());
             res_buttons.push((w, h, b));
@@ -1425,18 +1425,10 @@ impl RayTracingStudio {
         let focus_sl = compact_slider(0.8, 20.0, 6.2);
         let (focus_cell, focus_lbl) = slider_editor_cell(focus_sl.clone(), "6.2", 42.0);
 
-        let accum_cb = CheckBox::new();
-        accum_cb.set_content(Some(boxed_text("Progressive Accum")));
-        accum_cb.set_is_checked(Some(config.enable_accumulation));
-        let shadows_cb = CheckBox::new();
-        shadows_cb.set_content(Some(boxed_text("Soft Shadows")));
-        shadows_cb.set_is_checked(Some(config.enable_shadows));
-        let reflections_cb = CheckBox::new();
-        reflections_cb.set_content(Some(boxed_text("Reflections / Refract")));
-        reflections_cb.set_is_checked(Some(config.enable_reflections));
-        let ao_cb = CheckBox::new();
-        ao_cb.set_content(Some(boxed_text("Ambient Occlusion / GI")));
-        ao_cb.set_is_checked(Some(config.enable_ambient_occlusion));
+        let accum_cb = studio_checkbox("Progressive Accum", config.enable_accumulation);
+        let shadows_cb = studio_checkbox("Soft Shadows", config.enable_shadows);
+        let reflections_cb = studio_checkbox("Reflections / Refract", config.enable_reflections);
+        let ao_cb = studio_checkbox("Ambient Occlusion / GI", config.enable_ambient_occlusion);
 
         let caps_text = wrapped_label(
             &initial_caps,
@@ -1444,14 +1436,14 @@ impl RayTracingStudio {
             FontWeight::Normal,
             STUDIO_TEXT_SECONDARY,
         );
-        let caps_card = studio_frame_layout("PROGPU 3-WAY PARITY", &caps_text);
+        let caps_card = studio_frame_layout("ProGPU 3-Way Parity", &caps_text);
 
         let render_settings_grid = build_property_tree_grid(
             "Setting",
             "Value",
             vec![
                 PropertyRow::section(
-                    "PROGPU ENGINE",
+                    "Render Engine",
                     "wgpu 31",
                     vec![
                         PropertyRow::item("RT Tier", None, tier_wrap.upcast()),
@@ -1463,7 +1455,7 @@ impl RayTracingStudio {
                     ],
                 ),
                 PropertyRow::section(
-                    "COLOR & CAMERA",
+                    "Color & Camera",
                     "Lens",
                     vec![
                         PropertyRow::item("Exposure", None, exposure_cell),
@@ -1474,7 +1466,7 @@ impl RayTracingStudio {
                     ],
                 ),
                 PropertyRow::section(
-                    "RAY FEATURES",
+                    "Ray Features",
                     "Flags",
                     vec![
                         PropertyRow::item("Accumulation", None, accum_cb.clone().upcast()),
@@ -1496,7 +1488,7 @@ impl RayTracingStudio {
             .add(RowDefinition::with_height(GridLength::auto()));
         Grid::set_row(&render_settings_grid, 0);
         Grid::set_row(&caps_card, 1);
-        caps_card.set_margin(Thickness::new(4.0, 4.0, 4.0, 4.0));
+        caps_card.set_margin(Thickness::new(6.0, 4.0, 6.0, 6.0));
         render_settings_pane.children().add(render_settings_grid);
         render_settings_pane.children().add(caps_card);
 
@@ -1776,13 +1768,13 @@ impl RayTracingStudio {
         Grid::set_column(&status_camera_text, 2);
         status_grid.children().add(status_camera_text.clone());
 
-        let status_adapter_text = mono_label(&initial_adapter, 10.5, STUDIO_TEXT_MUTED);
+        let status_adapter_text = mono_label(&initial_adapter, 10.5, STUDIO_TEXT_SECONDARY);
         Grid::set_column(&status_adapter_text, 3);
         status_grid.children().add(status_adapter_text.clone());
 
         let status_bar = Border::new();
         status_bar.set_background(Some(brush(STUDIO_CHROME_BG)));
-        status_bar.set_padding(Thickness::new(8.0, 3.0, 8.0, 3.0));
+        status_bar.set_padding(Thickness::new(8.0, 2.5, 8.0, 2.5));
         status_bar.set_child(Some(status_grid.upcast::<Control>()));
 
         // =====================================================================
@@ -1892,6 +1884,7 @@ impl RayTracingStudio {
             extrude_lbl,
             extrude_sl,
             ae_node_tab_btn,
+            ae_node_tab_lbl,
             ae_section_buttons,
             ae_grid_source,
             mat_kind_buttons,
@@ -3204,9 +3197,9 @@ impl RayTracingStudio {
                         v
                     };
                     studio.layer_geom_vis_btn.set_background(Some(brush(if vis {
-                        STUDIO_LIVE_GREEN
+                        STUDIO_VIS_ON
                     } else {
-                        STUDIO_BTN_IDLE
+                        STUDIO_VIS_OFF
                     })));
                     studio.rebuild_outliner();
                     studio.sync_inspector_from_document();
@@ -3231,9 +3224,9 @@ impl RayTracingStudio {
                     studio
                         .layer_lights_vis_btn
                         .set_background(Some(brush(if vis {
-                            STUDIO_LIVE_GREEN
+                            STUDIO_VIS_ON
                         } else {
-                            STUDIO_BTN_IDLE
+                            STUDIO_VIS_OFF
                         })));
                     studio.rebuild_outliner();
                     studio.render_one_step(false);
@@ -4730,7 +4723,7 @@ impl RayTracingStudio {
 
         if let Some(n) = &selected_node {
             self.cb_node_header.set_text(Some(&n.name));
-            self.ae_node_tab_btn.set_content(Some(boxed_text(&n.name)));
+            self.ae_node_tab_lbl.set_text(Some(&n.name));
             self.cb_visible_cb.set_is_checked(Some(n.visible));
             self.cb_smooth_cb
                 .set_is_checked(Some(n.modifiers.smooth_shading));
@@ -4876,6 +4869,9 @@ impl RayTracingStudio {
             active_menu_set,
             active_workspace,
             snap_to_grid,
+            show_hud,
+            show_gizmo,
+            show_axes,
             enable_shadows,
             enable_reflections,
             enable_ao,
@@ -4907,6 +4903,9 @@ impl RayTracingStudio {
                 st.active_menu_set,
                 st.active_workspace,
                 st.snap_to_grid,
+                st.show_viewport_hud,
+                st.show_viewport_gizmo,
+                st.show_viewport_axes,
                 st.config.enable_shadows,
                 st.config.enable_reflections,
                 st.config.enable_ambient_occlusion,
@@ -4927,10 +4926,16 @@ impl RayTracingStudio {
         {
             let _sync = CellBoolGuard::enter(&self.syncing_controls);
 
-            // Sync Top Status Line (Menu Set ComboBox, Snap/Ray toggles, Workspace ComboBox)
+            // Sync Top Status Line & Main Menu check/radio states
             self.header_bars.sync_state(
                 active_menu_set as i32,
                 active_workspace,
+                active_tool,
+                display_quality.hotkey_num(),
+                show_hud,
+                show_gizmo,
+                show_axes,
+                backend_preference,
                 snap_to_grid,
                 enable_shadows,
                 enable_reflections,
@@ -4939,7 +4944,7 @@ impl RayTracingStudio {
                 paused,
             );
 
-            // Sync Viewport Icon Toolbar & Camera Orientation Pill
+            // Sync Viewport Icon Toolbar, Panel Menu checkmarks & Camera Orientation Pill
             self.viewport_chrome.sync_toolbar(
                 display_quality.hotkey_num(),
                 enable_shadows,
@@ -4947,6 +4952,10 @@ impl RayTracingStudio {
                 enable_ao,
                 ipr_scaling,
                 auto_orbit,
+                show_hud,
+                show_gizmo,
+                show_axes,
+                backend_preference,
                 view_label,
                 fov_deg,
             );

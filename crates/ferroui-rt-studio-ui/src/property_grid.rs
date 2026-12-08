@@ -154,15 +154,16 @@ pub fn build_property_tree_grid_with_source(
             }
             let sum = label(
                 &row.summary,
-                10.0,
-                FontWeight::SemiBold,
+                9.5,
+                FontWeight::Normal,
                 if row.children.is_empty() {
                     STUDIO_TEXT_PRIMARY
                 } else {
                     STUDIO_TEXT_SECONDARY
                 },
             );
-            sum.set_margin(Thickness::new(4.0, 0.0, 4.0, 0.0));
+            sum.set_horizontal_alignment(HorizontalAlignment::Right);
+            sum.set_margin(Thickness::new(4.0, 0.0, 8.0, 0.0));
             Some(sum.upcast::<Control>())
         },
         false,
@@ -174,8 +175,8 @@ pub fn build_property_tree_grid_with_source(
             Accessor::member("Attribute", |x: &Rc<PropertyRow>| x.name.clone()),
             |x: &Rc<PropertyRow>| x.children_models(),
             |o| {
-                // Wide enough for indented `Translate X/Y/Z`, `Subdivisions`, `Sun Elevation`, etc. with zero clipping
-                o.width = GridLength::new(136.0, GridUnitType::Pixel);
+                // Wide enough for indented section headers and leaf labels with zero ellipsis clipping
+                o.width = GridLength::new(152.0, GridUnitType::Pixel);
             },
         )
         .with_template_column(Some(boxed_text(col1_title)), value_template, None, |o| {
@@ -193,7 +194,7 @@ pub fn build_property_tree_grid_with_source(
     let grid = TreeDataGrid::new();
     grid.set_background(Some(brush(STUDIO_PANEL_BG)));
     grid.set_foreground(Some(brush(STUDIO_TEXT_BRIGHT)));
-    grid.set_font_size(10.5);
+    grid.set_font_size(11.0);
     grid.set_can_user_resize_columns(true);
     grid.set_can_user_sort_columns(false);
     let dyn_src: Rc<dyn ITreeDataGridSource> = source.clone();
