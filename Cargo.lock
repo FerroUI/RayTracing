@@ -829,6 +829,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferroui-nanite"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "js-sys",
+ "pollster",
+ "progpu",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "ferroui-native"
 version = "0.7.0-preview.1"
 dependencies = [
@@ -944,6 +955,7 @@ dependencies = [
  "ferroui-base",
  "ferroui-controls",
  "ferroui-controls-treedatagrid",
+ "ferroui-nanite",
  "ferroui-rt-core",
  "ferroui-rt-engine",
  "ferroui-rt-ui-effects",
@@ -2072,6 +2084,7 @@ dependencies = [
  "ferroui-fonts-inter",
  "ferroui-headless",
  "ferroui-markup-xaml",
+ "ferroui-nanite",
  "ferroui-native",
  "ferroui-progpu",
  "ferroui-rt-core",

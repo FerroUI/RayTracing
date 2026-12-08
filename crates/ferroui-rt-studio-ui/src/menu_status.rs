@@ -7,7 +7,8 @@
 
 use crate::dock_layout::{
     DOCK_ID_ATTRIBUTE_EDITOR, DOCK_ID_CHANNEL_BOX, DOCK_ID_CONTENT_BROWSER, DOCK_ID_OUTLINER,
-    DOCK_ID_RENDER_SETTINGS, DOCK_ID_VIEWPORT_3D, DOCK_ID_VIEWPORT_UIFX, StudioWorkspacePreset,
+    DOCK_ID_RENDER_SETTINGS, DOCK_ID_VIEWPORT_3D, DOCK_ID_VIEWPORT_NANITE, DOCK_ID_VIEWPORT_UIFX,
+    StudioWorkspacePreset,
 };
 use crate::ribbon::StudioRibbonCommand;
 use ferroui_base::layout::VerticalAlignment;
@@ -17,6 +18,7 @@ use ferroui_controls::primitives::ToggleButton;
 use ferroui_controls::{
     Border, ColumnDefinition, ComboBox, Control, Grid, GridLength, Menu, MenuItem, Separator,
 };
+use ferroui_nanite::{NanitePresetScene, NaniteVisualizationMode};
 use ferroui_rt_core::{
     CameraPresetView, LightingPreset, MaterialPreset, PrimitiveSpec, StudioPresetScene,
     TransformTool,
@@ -356,6 +358,14 @@ impl StudioHeaderBars {
         add_item(
             &m_windows,
             menu_action(
+                "Nanite 100M+ Virtual Geometry",
+                StudioRibbonCommand::FocusViewportDoc(DOCK_ID_VIEWPORT_NANITE.to_owned()),
+                &dispatch,
+            ),
+        );
+        add_item(
+            &m_windows,
+            menu_action(
                 "UI RT Effects Viewport",
                 StudioRibbonCommand::FocusViewportDoc(DOCK_ID_VIEWPORT_UIFX.to_owned()),
                 &dispatch,
@@ -499,6 +509,29 @@ impl StudioHeaderBars {
             );
         }
         add_item(&m_render, m_uifx);
+        let m_nanite = menu_root("Nanite Virtualized Geometry");
+        for preset in NanitePresetScene::ALL {
+            add_item(
+                &m_nanite,
+                menu_action(
+                    preset.full_title(),
+                    StudioRibbonCommand::LoadNaniteScene(preset),
+                    &dispatch,
+                ),
+            );
+        }
+        add_sep(&m_nanite);
+        for mode in NaniteVisualizationMode::ALL {
+            add_item(
+                &m_nanite,
+                menu_action(
+                    &format!("View: {}", mode.label()),
+                    StudioRibbonCommand::SetNaniteVisMode(mode),
+                    &dispatch,
+                ),
+            );
+        }
+        add_item(&m_render, m_nanite);
         add_item(
             &m_render,
             menu_action(
@@ -562,9 +595,10 @@ impl StudioHeaderBars {
                 "Rendering",
                 "Real-Time RT",
                 "UI RT Effects",
+                "Nanite 100M+",
             ],
             0,
-            112.0,
+            116.0,
         );
         {
             let cb = dispatch.clone();
@@ -743,6 +777,7 @@ impl StudioHeaderBars {
                 "Studio Classic",
                 "Rendering / LookDev",
                 "UI RT Effects Lab",
+                "Nanite 100M+ Geo",
                 "Expert Viewport",
             ],
             0,

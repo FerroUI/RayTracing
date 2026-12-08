@@ -1,0 +1,19 @@
+[package]
+name = "ferroui-nanite"
+description = "Reusable Nanite-class virtualized micropolygon geometry crate: 128-tri cluster meshletizer, boundary-locked QEM hierarchical LOD DAG, GPU-driven indirect frustum/cone/Hi-Z culling, dual SW+HW Visibility Buffer rasterizer, and deferred PBR shading on wgpu 31, Browser WebGPU, and CPU"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+bytemuck = { version = "1.24", features = ["derive"] }
+
+[target.'cfg(not(target_os = "emscripten"))'.dependencies]
+pollster = "0.4"
+progpu = { workspace = true, features = ["gpu"] }
+
+[target.'cfg(target_os = "emscripten")'.dependencies]
+js-sys = { workspace = true }
+wasm-bindgen = { workspace = true }
