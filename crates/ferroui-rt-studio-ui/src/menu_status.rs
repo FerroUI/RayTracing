@@ -1,14 +1,16 @@
-//! Classic 3D DCC Top Chrome:
+//! Classic 3D DCC Top Chrome & Viewport Context Menu:
 //! - **Row 1**: Native FerroUI `Menu` Main Menu Bar (`File | Edit | Create | Select | Modify |
-//!   Display | Windows | Mesh | Lighting | Render | Help`) with snappy cascading submenus,
-//!   right-aligned keyboard shortcuts (`InputGesture`), live checkmarks/radio indicators, and
-//!   click-through-free outside dismissal.
+//!   Display | Windows | Mesh | Lighting | Render | Samples | Help`) with snappy cascading
+//!   submenus, right-aligned keyboard shortcuts (`InputGesture`), live checkmarks/radio
+//!   indicators, dedicated `Samples` menu for all curated showcase assets, and click-through-free
+//!   outside dismissal.
 //! - **Row 2**: Compact 3D Workstation Status Line (`Menu Set ComboBox`, File/History vector
 //!   buttons, Snap & Ray-Feature `ToggleButton`s, Render Quick Cluster, Workspace `ComboBox`,
-//!   and Right-Edge Sidebar Panel Quick Toggles).
+//!   and live-synced Right-Edge Sidebar Panel `ToggleButton`s).
+//! - **Viewport Context Menu**: Native FerroUI `ContextMenu` opened on clean viewport right-click.
 
 use crate::dock_layout::{
-    DOCK_ID_ATTRIBUTE_EDITOR, DOCK_ID_CHANNEL_BOX, DOCK_ID_CONTENT_BROWSER, DOCK_ID_OUTLINER,
+    DOCK_ID_ATTRIBUTE_EDITOR, DOCK_ID_CHANNEL_BOX, DOCK_ID_MODELING_TOOLKIT, DOCK_ID_OUTLINER,
     DOCK_ID_RENDER_SETTINGS, DOCK_ID_VIEWPORT_3D, DOCK_ID_VIEWPORT_NANITE, DOCK_ID_VIEWPORT_OBJ,
     DOCK_ID_VIEWPORT_UIFX, StudioWorkspacePreset,
 };
@@ -24,8 +26,8 @@ use ferroui_controls::platform::{
 };
 use ferroui_controls::primitives::ToggleButton;
 use ferroui_controls::{
-    Border, ColumnDefinition, ComboBox, Control, Grid, GridLength, Menu, MenuItem,
-    MenuItemToggleType,
+    Border, ColumnDefinition, ComboBox, ContextMenu, Control, Grid, GridLength, Menu, MenuItem,
+    MenuItemToggleType, PlacementMode,
 };
 use ferroui_nanite::{NanitePresetScene, NaniteVisualizationMode};
 use ferroui_obj::{ObjRenderMode, ObjSamplePreset};
@@ -35,9 +37,9 @@ use ferroui_rt_core::{
 };
 use ferroui_rt_ui_effects::UiRayTracingEffectMode;
 use ferroui_theme_studio::icons::{
-    ICON_AO_GI, ICON_NEW_SCENE, ICON_PANEL_ATTR, ICON_PANEL_CHANNEL, ICON_PANEL_OUTLINER,
-    ICON_PAUSE, ICON_REDO, ICON_REFLECTIONS, ICON_RENDER_CLAP, ICON_RENDER_IPR,
-    ICON_RENDER_SETTINGS, ICON_RESET, ICON_SHADOWS, ICON_SNAP_GRID, ICON_UNDO,
+    ICON_AO_GI, ICON_MOVE, ICON_NEW_SCENE, ICON_PANEL_ATTR, ICON_PANEL_CHANNEL,
+    ICON_PANEL_OUTLINER, ICON_PAUSE, ICON_REDO, ICON_REFLECTIONS, ICON_RENDER_CLAP,
+    ICON_RENDER_IPR, ICON_RENDER_SETTINGS, ICON_RESET, ICON_SHADOWS, ICON_SNAP_GRID, ICON_UNDO,
 };
 use ferroui_theme_studio::tokens::{
     STUDIO_BORDER_STRONG, STUDIO_CHROME_BG, STUDIO_CHROME_DIM, STUDIO_PANEL_ALT,
@@ -287,6 +289,160 @@ pub(crate) fn menu_radio_item(
     item
 }
 
+/// Build the classic 3D DCC viewport right-click `ContextMenu` (snappy cascading submenus,
+/// right-aligned shortcuts, modeling/shading/camera actions).
+pub(crate) fn build_viewport_context_menu(
+    dispatch: Rc<dyn Fn(StudioRibbonCommand)>,
+) -> Ref<ContextMenu> {
+    let fs = 11.5;
+    let overrides = StudioMenuInteractionOverrides::new();
+    let delay_run: ferroui_controls::platform::MenuDelayRun = Rc::new(|action, delay| {
+        let clamped = delay.min(Duration::from_millis(120));
+        DispatcherTimer::run_once(action, clamped, DispatcherPriority::default()).detach();
+    });
+    let interaction = DefaultMenuInteractionHandler::with_overrides(
+        true,
+        InputManager::instance(),
+        delay_run,
+        overrides,
+    );
+    let cm = ContextMenu::with_interaction_handler(interaction);
+    cm.set_placement(PlacementMode::Pointer);
+    cm.set_font_size(fs);
+
+    let add_cm_item = |mi: Ref<MenuItem>| {
+        cm.items().add(Some(Control::boxed(mi)));
+    };
+    let add_cm_sep = || {
+        let sep = MenuItem::new();
+        sep.set_header(Some(boxed_text("-")));
+        cm.items().add(Some(Control::boxed(sep)));
+    };
+
+    // Quick Transform Tools
+    for (lbl, key, tool) in [
+        ("Select Tool", Key::Q, TransformTool::Select),
+        ("Move Tool", Key::W, TransformTool::Translate),
+        ("Rotate Tool", Key::E, TransformTool::Rotate),
+        ("Scale Tool", Key::R, TransformTool::Scale),
+    ] {
+        add_cm_item(menu_leaf_item(
+            lbl,
+            Some(KeyGesture::from_key(key)),
+            fs,
+            StudioRibbonCommand::SelectTool(tool),
+            &dispatch,
+        ));
+    }
+    add_cm_sep();
+
+    // Assign Surface Material submenu
+    let m_mat = menu_submenu("Assign Material", fs);
+    for preset in MaterialPreset::ALL {
+        add_menu_item(
+            &m_mat,
+            menu_leaf_item(
+                preset.label(),
+                None,
+                fs,
+                StudioRibbonCommand::ApplyMaterial(preset),
+                &dispatch,
+            ),
+        );
+    }
+    add_cm_item(m_mat);
+
+    // Create Primitive submenu
+    let m_prim = menu_submenu("Create Primitive", fs);
+    for (lbl, spec) in [
+        ("Cube", PrimitiveSpec::default_cube()),
+        ("Sphere", PrimitiveSpec::default_sphere()),
+        ("Cylinder", PrimitiveSpec::default_cylinder()),
+        ("Cone", PrimitiveSpec::default_cone()),
+        ("Torus", PrimitiveSpec::default_torus()),
+        ("Prism", PrimitiveSpec::default_prism()),
+        ("Capsule", PrimitiveSpec::default_capsule()),
+        ("Beveled Block", PrimitiveSpec::default_beveled_block()),
+    ] {
+        add_menu_item(
+            &m_prim,
+            menu_leaf_item(
+                lbl,
+                None,
+                fs,
+                StudioRibbonCommand::AddPrimitive(spec),
+                &dispatch,
+            ),
+        );
+    }
+    add_cm_item(m_prim);
+    add_cm_sep();
+
+    // Selected Object Operations
+    add_cm_item(menu_leaf_item(
+        "Smooth / Subdivide (+1)",
+        None,
+        fs,
+        StudioRibbonCommand::Subdivide,
+        &dispatch,
+    ));
+    add_cm_item(menu_leaf_item(
+        "Duplicate Selected",
+        Some(KeyGesture::new(Key::D, KeyModifiers::CONTROL)),
+        fs,
+        StudioRibbonCommand::Duplicate,
+        &dispatch,
+    ));
+    add_cm_item(menu_leaf_item(
+        "Drop to Ground (Y=0)",
+        None,
+        fs,
+        StudioRibbonCommand::DropToGround,
+        &dispatch,
+    ));
+    add_cm_item(menu_leaf_item(
+        "Delete Selected",
+        Some(KeyGesture::from_key(Key::Delete)),
+        fs,
+        StudioRibbonCommand::Delete,
+        &dispatch,
+    ));
+    add_cm_sep();
+
+    // Camera & Render
+    add_cm_item(menu_leaf_item(
+        "Frame Selected",
+        Some(KeyGesture::from_key(Key::F)),
+        fs,
+        StudioRibbonCommand::FrameSelected,
+        &dispatch,
+    ));
+    add_cm_item(menu_leaf_item(
+        "Frame All",
+        Some(KeyGesture::from_key(Key::A)),
+        fs,
+        StudioRibbonCommand::FrameAll,
+        &dispatch,
+    ));
+    add_cm_item(menu_leaf_item(
+        "Reset Camera",
+        None,
+        fs,
+        StudioRibbonCommand::ResetCamera,
+        &dispatch,
+    ));
+    add_cm_sep();
+    add_cm_item(menu_leaf_item(
+        "Render Current Frame (Reset SPP)",
+        None,
+        fs,
+        StudioRibbonCommand::ResetAccumulation,
+        &dispatch,
+    ));
+
+    cm
+}
+
 /// Live handles to the Main Menu Bar and Status Line controls.
 pub struct StudioHeaderBars {
     pub menu_bar_host: Ref<Border>,
@@ -299,6 +455,12 @@ pub struct StudioHeaderBars {
     pub ao_toggle: Ref<ToggleButton>,
     pub ipr_toggle: Ref<ToggleButton>,
     pub pause_toggle: Ref<ToggleButton>,
+    // Right-edge Status Line sidebar panel quick toggles (synced with active dock tabs)
+    panel_outliner_toggle: Ref<ToggleButton>,
+    panel_toolkit_toggle: Ref<ToggleButton>,
+    panel_channel_toggle: Ref<ToggleButton>,
+    panel_attr_toggle: Ref<ToggleButton>,
+    panel_render_toggle: Ref<ToggleButton>,
     // Synced menu check/radio items
     mi_tools: Vec<(TransformTool, Ref<MenuItem>)>,
     mi_snap: Ref<MenuItem>,
@@ -309,6 +471,11 @@ pub struct StudioHeaderBars {
     mi_ipr: Ref<MenuItem>,
     mi_pause: Ref<MenuItem>,
     mi_tiers: Vec<(RayTracingBackendPreference, Ref<MenuItem>)>,
+    // Dedicated `Samples` menu live radio indicators
+    mi_rt_scenes: Vec<(StudioPresetScene, Ref<MenuItem>)>,
+    mi_obj_samples: Vec<(ObjSamplePreset, Ref<MenuItem>)>,
+    mi_nanite_scenes: Vec<(NanitePresetScene, Ref<MenuItem>)>,
+    mi_uifx_modes: Vec<(UiRayTracingEffectMode, Ref<MenuItem>)>,
     syncing: Rc<Cell<bool>>,
 }
 
@@ -323,33 +490,18 @@ impl StudioHeaderBars {
         // =====================================================================
         let menu = create_studio_menu(24.0, fs);
 
-        // File
+        // File (clean production scene & import operations)
         let m_file = menu_bar_item("File", fs);
         add_menu_item(
             &m_file,
             menu_leaf_item(
-                "New / Reset Scene",
+                "New Scene",
                 None,
                 fs,
                 StudioRibbonCommand::LoadScene(StudioPresetScene::ReflectiveSpheres),
                 &dispatch,
             ),
         );
-        add_menu_sep(&m_file);
-        let m_open = menu_submenu("Open Curated Scene", fs);
-        for preset in StudioPresetScene::ALL {
-            add_menu_item(
-                &m_open,
-                menu_leaf_item(
-                    preset.title(),
-                    None,
-                    fs,
-                    StudioRibbonCommand::LoadScene(preset),
-                    &dispatch,
-                ),
-            );
-        }
-        add_menu_item(&m_file, m_open);
         add_menu_item(
             &m_file,
             menu_leaf_item(
@@ -629,10 +781,10 @@ impl StudioHeaderBars {
         add_menu_item(
             &m_windows,
             menu_leaf_item(
-                "Content Browser",
+                "Modeling Toolkit",
                 None,
                 fs,
-                StudioRibbonCommand::FocusLeftDock(DOCK_ID_CONTENT_BROWSER.to_owned()),
+                StudioRibbonCommand::FocusLeftDock(DOCK_ID_MODELING_TOOLKIT.to_owned()),
                 &dispatch,
             ),
         );
@@ -701,7 +853,7 @@ impl StudioHeaderBars {
         add_menu_item(
             &m_windows,
             menu_leaf_item(
-                "UI RT Effects Viewport",
+                "UI Optics Viewport",
                 None,
                 fs,
                 StudioRibbonCommand::FocusViewportDoc(DOCK_ID_VIEWPORT_UIFX.to_owned()),
@@ -798,7 +950,7 @@ impl StudioHeaderBars {
             );
         }
 
-        // Render
+        // Render (pure production rendering & pipeline tools — all showcase scenes live in `Samples`)
         let m_render = menu_bar_item("Render", fs);
         add_menu_item(
             &m_render,
@@ -858,39 +1010,12 @@ impl StudioHeaderBars {
         }
         add_menu_item(&m_render, m_tier);
         add_menu_sep(&m_render);
-        let m_uifx = menu_submenu("UI Ray-Traced Effects", fs);
-        for mode in UiRayTracingEffectMode::ALL {
-            add_menu_item(
-                &m_uifx,
-                menu_leaf_item(
-                    mode.title(),
-                    None,
-                    fs,
-                    StudioRibbonCommand::SelectUiFxMode(mode),
-                    &dispatch,
-                ),
-            );
-        }
-        add_menu_item(&m_render, m_uifx);
-        let m_nanite = menu_submenu("Nanite Virtualized Geometry", fs);
-        for preset in NanitePresetScene::ALL {
-            add_menu_item(
-                &m_nanite,
-                menu_leaf_item(
-                    preset.full_title(),
-                    None,
-                    fs,
-                    StudioRibbonCommand::LoadNaniteScene(preset),
-                    &dispatch,
-                ),
-            );
-        }
-        add_menu_sep(&m_nanite);
+        let m_nanite_vis = menu_submenu("Nanite View Mode", fs);
         for mode in NaniteVisualizationMode::ALL {
             add_menu_item(
-                &m_nanite,
+                &m_nanite_vis,
                 menu_leaf_item(
-                    &format!("View: {}", mode.label()),
+                    mode.label(),
                     None,
                     fs,
                     StudioRibbonCommand::SetNaniteVisMode(mode),
@@ -898,10 +1023,10 @@ impl StudioHeaderBars {
                 ),
             );
         }
-        add_menu_item(&m_render, m_nanite);
-        let m_obj = menu_submenu("Wavefront OBJ / MTL", fs);
+        add_menu_item(&m_render, m_nanite_vis);
+        let m_obj_pipe = menu_submenu("Wavefront OBJ Pipeline", fs);
         add_menu_item(
-            &m_obj,
+            &m_obj_pipe,
             menu_leaf_item(
                 "Import .OBJ / .MTL File...",
                 None,
@@ -910,23 +1035,10 @@ impl StudioHeaderBars {
                 &dispatch,
             ),
         );
-        add_menu_sep(&m_obj);
-        for preset in ObjSamplePreset::ALL {
-            add_menu_item(
-                &m_obj,
-                menu_leaf_item(
-                    preset.title(),
-                    None,
-                    fs,
-                    StudioRibbonCommand::LoadObjSample(preset),
-                    &dispatch,
-                ),
-            );
-        }
-        add_menu_sep(&m_obj);
+        add_menu_sep(&m_obj_pipe);
         for mode in ObjRenderMode::ALL {
             add_menu_item(
-                &m_obj,
+                &m_obj_pipe,
                 menu_leaf_item(
                     &format!("Shading: {}", mode.label()),
                     None,
@@ -936,9 +1048,9 @@ impl StudioHeaderBars {
                 ),
             );
         }
-        add_menu_sep(&m_obj);
+        add_menu_sep(&m_obj_pipe);
         add_menu_item(
-            &m_obj,
+            &m_obj_pipe,
             menu_leaf_item(
                 "Send Active OBJ to Ray Tracer",
                 None,
@@ -948,7 +1060,7 @@ impl StudioHeaderBars {
             ),
         );
         add_menu_item(
-            &m_obj,
+            &m_obj_pipe,
             menu_leaf_item(
                 "Send Active OBJ to Nanite (64x)",
                 None,
@@ -957,15 +1069,100 @@ impl StudioHeaderBars {
                 &dispatch,
             ),
         );
-        add_menu_item(&m_render, m_obj);
+        add_menu_item(&m_render, m_obj_pipe);
         add_menu_sep(&m_render);
         add_menu_item(
             &m_render,
             menu_leaf_item(
-                "Open Render Settings",
+                "Render Settings",
                 None,
                 fs,
                 StudioRibbonCommand::FocusRightDock(DOCK_ID_RENDER_SETTINGS.to_owned()),
+                &dispatch,
+            ),
+        );
+
+        // =====================================================================
+        // SAMPLES (Dedicated unified top-level menu for all built-in showcase scenes)
+        // =====================================================================
+        let m_samples = menu_bar_item("Samples", fs);
+
+        let m_rt_scenes = menu_submenu("3D Ray-Traced Scenes", fs);
+        let mut mi_rt_scenes = Vec::new();
+        for preset in StudioPresetScene::ALL {
+            let mi = menu_radio_item(
+                preset.title(),
+                "samples_rt_scene",
+                preset == StudioPresetScene::ReflectiveSpheres,
+                None,
+                fs,
+                StudioRibbonCommand::LoadScene(preset),
+                &dispatch,
+            );
+            add_menu_item(&m_rt_scenes, mi.clone());
+            mi_rt_scenes.push((preset, mi));
+        }
+        add_menu_item(&m_samples, m_rt_scenes);
+
+        let m_obj_samples = menu_submenu("Wavefront OBJ / MTL Assets", fs);
+        let mut mi_obj_samples = Vec::new();
+        for preset in ObjSamplePreset::ALL {
+            let mi = menu_radio_item(
+                preset.full_title(),
+                "samples_obj_asset",
+                preset == ObjSamplePreset::PbrMaterialShowcase,
+                None,
+                fs,
+                StudioRibbonCommand::LoadObjSample(preset),
+                &dispatch,
+            );
+            add_menu_item(&m_obj_samples, mi.clone());
+            mi_obj_samples.push((preset, mi));
+        }
+        add_menu_item(&m_samples, m_obj_samples);
+
+        let m_nanite_samples = menu_submenu("Nanite 100M+ Virtual Geometry", fs);
+        let mut mi_nanite_scenes = Vec::new();
+        for preset in NanitePresetScene::ALL {
+            let mi = menu_radio_item(
+                preset.full_title(),
+                "samples_nanite_scene",
+                preset == NanitePresetScene::default(),
+                None,
+                fs,
+                StudioRibbonCommand::LoadNaniteScene(preset),
+                &dispatch,
+            );
+            add_menu_item(&m_nanite_samples, mi.clone());
+            mi_nanite_scenes.push((preset, mi));
+        }
+        add_menu_item(&m_samples, m_nanite_samples);
+
+        let m_uifx_samples = menu_submenu("UI Ray-Traced Effects", fs);
+        let mut mi_uifx_modes = Vec::new();
+        for mode in UiRayTracingEffectMode::ALL {
+            let mi = menu_radio_item(
+                mode.title(),
+                "samples_uifx_mode",
+                mode == UiRayTracingEffectMode::RefractiveGlassCards,
+                None,
+                fs,
+                StudioRibbonCommand::SelectUiFxMode(mode),
+                &dispatch,
+            );
+            add_menu_item(&m_uifx_samples, mi.clone());
+            mi_uifx_modes.push((mode, mi));
+        }
+        add_menu_item(&m_samples, m_uifx_samples);
+
+        add_menu_sep(&m_samples);
+        add_menu_item(
+            &m_samples,
+            menu_leaf_item(
+                "Import Custom .OBJ / .MTL...",
+                None,
+                fs,
+                StudioRibbonCommand::ImportObjFileDialog,
                 &dispatch,
             ),
         );
@@ -995,7 +1192,7 @@ impl StudioHeaderBars {
 
         for top in [
             m_file, m_edit, m_create, m_select, m_modify, m_display, m_windows, m_mesh, m_lighting,
-            m_render, m_help,
+            m_render, m_samples, m_help,
         ] {
             menu.items().add(Some(Control::boxed(top)));
         }
@@ -1020,16 +1217,15 @@ impl StudioHeaderBars {
 
         let left_strip = h_strip(3.0);
 
-        // Menu Set Selector ComboBox (160px prevents any truncation on "Wavefront OBJ")
+        // Menu Set Selector ComboBox (matches the 6 streamlined DCC shelves 1:1)
         let menu_set_combo = studio_combo_box(
             &[
                 "Modeling",
                 "Shading",
                 "Rendering",
-                "Real-Time RT",
-                "UI RT Effects",
                 "Nanite 100M+",
                 "Wavefront OBJ",
+                "UI Optics",
             ],
             0,
             160.0,
@@ -1052,7 +1248,7 @@ impl StudioHeaderBars {
         left_strip.children().add(v_divider(16.0));
 
         // File / History icon buttons
-        let new_btn = icon_button(ICON_NEW_SCENE, 14.0, 22.0, "New / Reset Scene");
+        let new_btn = icon_button(ICON_NEW_SCENE, 14.0, 22.0, "New Scene");
         {
             let cb = dispatch.clone();
             new_btn.click(move |_, _| {
@@ -1136,7 +1332,7 @@ impl StudioHeaderBars {
         left_strip.children().add(ao_toggle.clone());
         left_strip.children().add(v_divider(16.0));
 
-        // Render Quick Cluster (Render Clapboard, Fast IPR, Render Settings, Pause, Reset SPP)
+        // Render Quick Cluster
         let render_clap_btn = icon_button(
             ICON_RENDER_CLAP,
             15.0,
@@ -1198,7 +1394,7 @@ impl StudioHeaderBars {
         Grid::set_column(&left_strip, 0);
         status_grid.children().add(left_strip);
 
-        // Right side: Workspace ComboBox (196px prevents truncation on "Wavefront OBJ Studio")
+        // Right side: Workspace ComboBox + Live-Synced Sidebar Panel Quick Toggles
         let right_strip = h_strip(4.0);
         right_strip.children().add(label(
             "Workspace:",
@@ -1210,7 +1406,7 @@ impl StudioHeaderBars {
             &[
                 "Studio Classic",
                 "Rendering / LookDev",
-                "UI RT Effects Lab",
+                "UI Optics Lab",
                 "Nanite 100M+ Geo",
                 "Wavefront OBJ Studio",
                 "Expert Viewport",
@@ -1233,38 +1429,72 @@ impl StudioHeaderBars {
         right_strip.children().add(workspace_combo.clone());
         right_strip.children().add(v_divider(16.0));
 
-        for (icon_spec, tip, dock_id, is_left) in [
-            (ICON_PANEL_OUTLINER, "Show Outliner", DOCK_ID_OUTLINER, true),
-            (
-                ICON_PANEL_CHANNEL,
-                "Show Channel Box / Layer Editor",
-                DOCK_ID_CHANNEL_BOX,
-                false,
-            ),
-            (
-                ICON_PANEL_ATTR,
-                "Show Attribute Editor",
-                DOCK_ID_ATTRIBUTE_EDITOR,
-                false,
-            ),
-            (
-                ICON_RENDER_SETTINGS,
-                "Show Render Settings",
-                DOCK_ID_RENDER_SETTINGS,
-                false,
-            ),
-        ] {
-            let b = icon_button(icon_spec, 14.0, 22.0, tip);
+        let make_panel_toggle = |icon_spec: &str,
+                                 tip: &str,
+                                 dock_id: &str,
+                                 is_left: bool,
+                                 checked: bool|
+         -> Ref<ToggleButton> {
+            let b = icon_toggle_button(icon_spec, 14.0, 22.0, checked, tip);
             let cb = dispatch.clone();
+            let sync = syncing.clone();
             let id = dock_id.to_owned();
             b.click(move |_, _| {
+                if sync.get() {
+                    return;
+                }
                 if is_left {
                     cb(StudioRibbonCommand::FocusLeftDock(id.clone()));
                 } else {
                     cb(StudioRibbonCommand::FocusRightDock(id.clone()));
                 }
             });
-            right_strip.children().add(b);
+            b
+        };
+
+        let panel_outliner_toggle = make_panel_toggle(
+            ICON_PANEL_OUTLINER,
+            "Outliner",
+            DOCK_ID_OUTLINER,
+            true,
+            true,
+        );
+        let panel_toolkit_toggle = make_panel_toggle(
+            ICON_MOVE,
+            "Modeling Toolkit",
+            DOCK_ID_MODELING_TOOLKIT,
+            true,
+            false,
+        );
+        let panel_channel_toggle = make_panel_toggle(
+            ICON_PANEL_CHANNEL,
+            "Channel Box / Layer Editor",
+            DOCK_ID_CHANNEL_BOX,
+            false,
+            true,
+        );
+        let panel_attr_toggle = make_panel_toggle(
+            ICON_PANEL_ATTR,
+            "Attribute Editor",
+            DOCK_ID_ATTRIBUTE_EDITOR,
+            false,
+            false,
+        );
+        let panel_render_toggle = make_panel_toggle(
+            ICON_RENDER_SETTINGS,
+            "Render Settings",
+            DOCK_ID_RENDER_SETTINGS,
+            false,
+            false,
+        );
+        for t in [
+            panel_outliner_toggle.clone(),
+            panel_toolkit_toggle.clone(),
+            panel_channel_toggle.clone(),
+            panel_attr_toggle.clone(),
+            panel_render_toggle.clone(),
+        ] {
+            right_strip.children().add(t);
         }
 
         Grid::set_column(&right_strip, 1);
@@ -1288,6 +1518,11 @@ impl StudioHeaderBars {
             ao_toggle,
             ipr_toggle,
             pause_toggle,
+            panel_outliner_toggle,
+            panel_toolkit_toggle,
+            panel_channel_toggle,
+            panel_attr_toggle,
+            panel_render_toggle,
             mi_tools,
             mi_snap,
             mi_qualities,
@@ -1297,11 +1532,16 @@ impl StudioHeaderBars {
             mi_ipr,
             mi_pause,
             mi_tiers,
+            mi_rt_scenes,
+            mi_obj_samples,
+            mi_nanite_scenes,
+            mi_uifx_modes,
             syncing,
         }
     }
 
-    /// Synchronize Status Line toggles, combo boxes, and Main Menu check/radio states without firing loops.
+    /// Synchronize Status Line toggles, combo boxes, right-edge panel buttons, and Main/`Samples`
+    /// menu check/radio states without firing feedback loops.
     #[allow(clippy::too_many_arguments)]
     pub fn sync_state(
         &self,
@@ -1319,6 +1559,12 @@ impl StudioHeaderBars {
         ao: bool,
         fast_ipr: bool,
         paused: bool,
+        active_left_dock_id: &str,
+        active_right_dock_id: &str,
+        cur_rt_scene: StudioPresetScene,
+        cur_obj_sample: ObjSamplePreset,
+        cur_nanite_scene: NanitePresetScene,
+        cur_uifx_mode: UiRayTracingEffectMode,
     ) {
         self.syncing.set(true);
         if self.menu_set_combo.selected_index() != menu_set_idx {
@@ -1335,6 +1581,18 @@ impl StudioHeaderBars {
         self.ipr_toggle.set_is_checked(Some(fast_ipr));
         self.pause_toggle.set_is_checked(Some(paused));
 
+        // Sync right-edge sidebar panel quick-toggles
+        self.panel_outliner_toggle
+            .set_is_checked(Some(active_left_dock_id == DOCK_ID_OUTLINER));
+        self.panel_toolkit_toggle
+            .set_is_checked(Some(active_left_dock_id == DOCK_ID_MODELING_TOOLKIT));
+        self.panel_channel_toggle
+            .set_is_checked(Some(active_right_dock_id == DOCK_ID_CHANNEL_BOX));
+        self.panel_attr_toggle
+            .set_is_checked(Some(active_right_dock_id == DOCK_ID_ATTRIBUTE_EDITOR));
+        self.panel_render_toggle
+            .set_is_checked(Some(active_right_dock_id == DOCK_ID_RENDER_SETTINGS));
+
         // Sync Main Menu checkmarks & radio indicators
         for (tool, mi) in &self.mi_tools {
             mi.set_is_checked(*tool == active_tool);
@@ -1350,6 +1608,20 @@ impl StudioHeaderBars {
         self.mi_pause.set_is_checked(paused);
         for (pref, mi) in &self.mi_tiers {
             mi.set_is_checked(*pref == tier_pref);
+        }
+
+        // Sync `Samples` menu active showcase radio indicators
+        for (preset, mi) in &self.mi_rt_scenes {
+            mi.set_is_checked(*preset == cur_rt_scene);
+        }
+        for (preset, mi) in &self.mi_obj_samples {
+            mi.set_is_checked(*preset == cur_obj_sample);
+        }
+        for (preset, mi) in &self.mi_nanite_scenes {
+            mi.set_is_checked(*preset == cur_nanite_scene);
+        }
+        for (mode, mi) in &self.mi_uifx_modes {
+            mi.set_is_checked(*mode == cur_uifx_mode);
         }
         self.syncing.set(false);
     }
