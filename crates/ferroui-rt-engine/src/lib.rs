@@ -348,6 +348,17 @@ impl StudioRayTracingEngine {
         self.sync_full_scene();
     }
 
+    /// Import a loaded Wavefront [`ferroui_obj::ObjScene`] directly into the ProGPU ray tracer
+    /// (supporting full BLAS/TLAS/BVH hardware ray tracing, Outliner selection, and LookDev).
+    pub fn import_obj_scene(&mut self, obj: &ferroui_obj::ObjScene, replace_scene: bool) -> usize {
+        let count = self.document.import_obj_scene(obj, replace_scene);
+        if replace_scene {
+            self.camera = self.document.default_camera;
+        }
+        self.sync_full_scene();
+        count
+    }
+
     /// Sync scene edits using fast in-place hardware TLAS refit (`ALLOW_UPDATE` + `PreferUpdate`)
     /// whenever mesh topology is unchanged, falling back to full compacted BLAS/TLAS rebuild only
     /// when meshes or instance counts change.
@@ -527,6 +538,16 @@ impl StudioRayTracingEngine {
         let mut effective = *settings;
         if !self.supports_preference(effective.backend_preference) {
             effective.backend_preference = RayTracingBackendPreference::Auto;
+        }
+        // On Apple Metal, wgpu 31's batched BLAS builder can alias scratch memory across >= 4
+        // high-poly heterogeneous BLASes (such as imported multi-submesh Wavefront OBJs). Route
+        // Auto mode to GPU Compute SAH-BVH for those heavy multi-mesh scenes so zero geometry drops.
+        #[cfg(target_os = "macos")]
+        if effective.backend_preference == RayTracingBackendPreference::Auto
+            && self.compiled_scene.meshes.len() >= 4
+            && self.buffers.hw_triangles.len() > 3_500
+        {
+            effective.backend_preference = RayTracingBackendPreference::ComputeBvh;
         }
 
         if effective.backend_preference != RayTracingBackendPreference::CpuReference
@@ -908,6 +929,36 @@ mod tests {
             let (_, rep2) = engine.render_frame(&cfg, false).expect("lookdev frame");
             assert_eq!(rep2.blas_build_count, initial_blas_builds);
             assert_eq!(rep2.tlas_update_count, tlas_before_lookdev);
+        }
+    }
+
+    #[test]
+    fn wavefront_obj_imports_and_ray_traces_cleanly() {
+        let mut engine = StudioRayTracingEngine::new();
+        let cfg = StudioRenderConfig {
+            width: 128,
+            height: 80,
+            samples_per_frame: 1,
+            max_bounces: 4,
+            ..Default::default()
+        };
+        for preset in [
+            ferroui_obj::ObjSamplePreset::PbrMaterialShowcase,
+            ferroui_obj::ObjSamplePreset::NurbsVaseAndCurves,
+        ] {
+            let obj = ferroui_obj::build_sample_obj_scene(preset);
+            let imported = engine.import_obj_scene(&obj, true);
+            assert!(imported >= 1, "expected at least 1 imported OBJ submesh");
+            assert!(engine.triangle_count() >= 100);
+            let (rgba, rep) = engine.render_frame(&cfg, false).expect("OBJ RT frame");
+            assert_eq!(rgba.len(), (rep.width * rep.height * 4) as usize);
+            let lit = rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|px| px[0] > 8 || px[1] > 8 || px[2] > 8)
+                .count();
+            assert!(lit > 40, "OBJ RT render too dark ({lit})");
         }
     }
 }

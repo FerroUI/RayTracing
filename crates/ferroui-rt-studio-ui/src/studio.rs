@@ -7,8 +7,8 @@
 
 use crate::dock_layout::{
     DOCK_ID_ATTRIBUTE_EDITOR, DOCK_ID_CHANNEL_BOX, DOCK_ID_CONTENT_BROWSER, DOCK_ID_OUTLINER,
-    DOCK_ID_RENDER_SETTINGS, DOCK_ID_VIEWPORT_3D, DOCK_ID_VIEWPORT_NANITE, DOCK_ID_VIEWPORT_UIFX,
-    StudioDockWorkspace, StudioWorkspacePreset,
+    DOCK_ID_RENDER_SETTINGS, DOCK_ID_VIEWPORT_3D, DOCK_ID_VIEWPORT_NANITE, DOCK_ID_VIEWPORT_OBJ,
+    DOCK_ID_VIEWPORT_UIFX, StudioDockWorkspace, StudioWorkspacePreset,
 };
 use crate::menu_status::StudioHeaderBars;
 use crate::outliner::{OutlinerCallbacks, OutlinerPanel};
@@ -35,6 +35,10 @@ use ferroui_nanite::{
     NaniteCamera, NaniteEngine, NanitePresetScene, NaniteRenderConfig, NaniteTelemetry,
     NaniteVisualizationMode,
 };
+use ferroui_obj::{
+    ObjCamera, ObjLoadOptions, ObjRenderConfig, ObjRenderMode, ObjRenderTelemetry, ObjSamplePreset,
+    ObjScene, ObjWgpuRenderer, build_sample_obj_scene,
+};
 use ferroui_rt_core::materials::{
     material_albedo, material_emissive_intensity, material_ior, material_roughness,
     set_material_albedo, set_material_emissive_intensity, set_material_ior, set_material_roughness,
@@ -47,8 +51,8 @@ use ferroui_rt_engine::{FrameTelemetry, StudioRayTracingEngine, StudioRenderConf
 use ferroui_rt_ui_effects::{UiEffectParams, UiRayTracingEffectMode, UiRayTracingEffectsEngine};
 use ferroui_theme_studio::icons::{
     ICON_DAG_MESH, ICON_FRAME_ALL, ICON_FRAME_SELECTED, ICON_LAYOUT_CLASSIC, ICON_LAYOUT_LOOKDEV,
-    ICON_LAYOUT_SINGLE, ICON_LAYOUT_UIFX, ICON_MOVE, ICON_NANITE_CLUSTER, ICON_ROTATE, ICON_SCALE,
-    ICON_SELECT, render_vector_icon,
+    ICON_LAYOUT_SINGLE, ICON_LAYOUT_UIFX, ICON_MOVE, ICON_NANITE_CLUSTER, ICON_OBJ_MESH,
+    ICON_ROTATE, ICON_SCALE, ICON_SELECT, render_vector_icon,
 };
 use ferroui_theme_studio::tokens::{
     STUDIO_ACCENT, STUDIO_AXIS_X, STUDIO_AXIS_Y, STUDIO_AXIS_Z, STUDIO_BADGE_AMBER,
@@ -128,6 +132,14 @@ struct StudioState {
     nanite_drag_action: DragAction,
     nanite_last_pointer: Option<(f64, f64)>,
     nanite_last_telemetry: Option<NaniteTelemetry>,
+    obj_renderer: Option<ObjWgpuRenderer>,
+    obj_preset: ObjSamplePreset,
+    obj_camera: ObjCamera,
+    obj_config: ObjRenderConfig,
+    obj_auto_orbit: bool,
+    obj_drag_action: DragAction,
+    obj_last_pointer: Option<(f64, f64)>,
+    obj_last_telemetry: Option<ObjRenderTelemetry>,
     paused: bool,
     realtime_playing: bool,
     auto_orbit: bool,
@@ -174,6 +186,7 @@ pub struct RayTracingStudio {
     presenter_3d: RefCell<ViewportPresenter>,
     presenter_uifx: RefCell<ViewportPresenter>,
     presenter_nanite: RefCell<ViewportPresenter>,
+    presenter_obj: RefCell<ViewportPresenter>,
     header_bars: StudioHeaderBars,
     ribbon_bar: StudioRibbonBar,
     dock: Rc<StudioDockWorkspace>,
@@ -190,6 +203,10 @@ pub struct RayTracingStudio {
     viewport_nanite_image: Ref<Image>,
     nanite_hud_line1: Ref<TextBlock>,
     nanite_hud_line2: Ref<TextBlock>,
+    viewport_obj_stage: Ref<Border>,
+    viewport_obj_image: Ref<Image>,
+    obj_hud_line1: Ref<TextBlock>,
+    obj_hud_line2: Ref<TextBlock>,
 
     // Left Studio Tool Box
     toolbox_buttons: Vec<(TransformTool, Ref<Button>)>,
@@ -278,6 +295,14 @@ pub struct RayTracingStudio {
     nanite_cone_cb: Ref<CheckBox>,
     nanite_orbit_cb: Ref<CheckBox>,
 
+    obj_stats_lbl: Ref<TextBlock>,
+    obj_sample_buttons: Vec<(ObjSamplePreset, Ref<Button>)>,
+    obj_mode_buttons: Vec<(ObjRenderMode, Ref<Button>)>,
+    obj_curves_cb: Ref<CheckBox>,
+    obj_points_cb: Ref<CheckBox>,
+    obj_floor_cb: Ref<CheckBox>,
+    obj_orbit_cb: Ref<CheckBox>,
+
     // Render Settings controls (inside TreeDataGrid)
     tier_buttons: Vec<(RayTracingBackendPreference, Ref<Button>)>,
     res_buttons: Vec<(u32, u32, Ref<Button>)>,
@@ -338,6 +363,9 @@ impl RayTracingStudio {
         let nanite_preset = NanitePresetScene::AncientColumnValley;
         let nanite_camera = NaniteCamera::default();
         let nanite_config = NaniteRenderConfig::default();
+        let obj_preset = ObjSamplePreset::PbrMaterialShowcase;
+        let obj_camera = ObjCamera::default();
+        let obj_config = ObjRenderConfig::default();
 
         let initial_tier = engine.capabilities().best_tier;
         let initial_caps = engine.parity_summary();
@@ -366,6 +394,14 @@ impl RayTracingStudio {
             nanite_drag_action: DragAction::None,
             nanite_last_pointer: None,
             nanite_last_telemetry: None,
+            obj_renderer: None,
+            obj_preset,
+            obj_camera,
+            obj_config,
+            obj_auto_orbit: false,
+            obj_drag_action: DragAction::None,
+            obj_last_pointer: None,
+            obj_last_telemetry: None,
             paused: false,
             realtime_playing: false,
             auto_orbit: false,
@@ -643,6 +679,76 @@ impl RayTracingStudio {
         viewport_nanite_pane
             .children()
             .add(viewport_nanite_stage.clone());
+
+        // Wavefront OBJ — Hardware wgpu 31 PBR + Free-Form NURBS/Bezier Viewport Pane
+        let obj_bar = Border::new();
+        obj_bar.set_background(Some(brush(STUDIO_CHROME_BG)));
+        obj_bar.set_border_brush(Some(brush(STUDIO_BORDER_STRONG)));
+        obj_bar.set_border_thickness(Thickness::new(0.0, 0.0, 0.0, 1.0));
+        obj_bar.set_padding(Thickness::new(8.0, 4.0, 8.0, 4.0));
+        obj_bar.set_child(Some(
+            mono_label(
+                "Wavefront OBJ / MTL (wgpu 31 4× MSAA PBR)  ·  LMB Orbit · Shift+LMB/MMB Pan · Wheel/RMB Dolly  ·  Drop .obj/.mtl/textures or click Import .OBJ",
+                10.5,
+                STUDIO_TEXT_PRIMARY,
+            )
+            .upcast::<Control>(),
+        ));
+
+        let viewport_obj_image = Image::new();
+        viewport_obj_image.set_stretch(Stretch::Uniform);
+        viewport_obj_image.set_horizontal_alignment(HorizontalAlignment::Stretch);
+        viewport_obj_image.set_vertical_alignment(VerticalAlignment::Stretch);
+
+        let obj_hud_line1 = mono_label(
+            "OBJ: PBR_Showcase.obj  ·  Loading wgpu 31 PBR pipeline...",
+            10.5,
+            Color::from_rgb(0xE8, 0xF4, 0xFF),
+        );
+        let obj_hud_line2 = mono_label(
+            "Full Spec: N-gons, s groups, vtx colors, NURBS surf/curv, l/p, MTL PBR+maps -> RT & Nanite",
+            10.0,
+            Color::from_rgb(0x8E, 0xD2, 0xF8),
+        );
+        let obj_hud_stack = StackPanel::new();
+        obj_hud_stack.set_spacing(2.0);
+        obj_hud_stack.children().add(obj_hud_line1.clone());
+        obj_hud_stack.children().add(obj_hud_line2.clone());
+
+        let obj_hud_pill = Border::new();
+        obj_hud_pill.set_background(Some(brush(Color::from_argb(0xCC, 0x16, 0x1A, 0x22))));
+        obj_hud_pill.set_border_brush(Some(brush(Color::from_argb(0x99, 0x52, 0x85, 0xA6))));
+        obj_hud_pill.set_border_thickness(Thickness::uniform(1.0));
+        obj_hud_pill.set_corner_radius(CornerRadius::uniform(4.0));
+        obj_hud_pill.set_padding(Thickness::new(8.0, 5.0, 8.0, 5.0));
+        obj_hud_pill.set_margin(Thickness::new(10.0, 8.0, 10.0, 8.0));
+        obj_hud_pill.set_horizontal_alignment(HorizontalAlignment::Left);
+        obj_hud_pill.set_vertical_alignment(VerticalAlignment::Top);
+        obj_hud_pill.set_is_hit_test_visible(false);
+        obj_hud_pill.set_child(Some(obj_hud_stack.upcast::<Control>()));
+
+        let viewport_obj_overlay_grid = Grid::new();
+        viewport_obj_overlay_grid
+            .children()
+            .add(viewport_obj_image.clone());
+        viewport_obj_overlay_grid.children().add(obj_hud_pill);
+
+        let viewport_obj_stage = Border::new();
+        viewport_obj_stage.set_background(Some(brush(STUDIO_VIEWPORT_BG)));
+        viewport_obj_stage.set_padding(Thickness::uniform(2.0));
+        viewport_obj_stage.set_child(Some(viewport_obj_overlay_grid.upcast::<Control>()));
+
+        let viewport_obj_pane = Grid::new();
+        viewport_obj_pane
+            .row_definitions()
+            .add(RowDefinition::with_height(GridLength::auto()));
+        viewport_obj_pane
+            .row_definitions()
+            .add(RowDefinition::with_height(GridLength::star()));
+        Grid::set_row(&obj_bar, 0);
+        Grid::set_row(&viewport_obj_stage, 1);
+        viewport_obj_pane.children().add(obj_bar);
+        viewport_obj_pane.children().add(viewport_obj_stage.clone());
 
         // =====================================================================
         // 4. RIGHT DOCK — CHANNEL BOX / LAYER EDITOR (TreeDataGrid + Display Layers)
@@ -1051,6 +1157,70 @@ impl RayTracingStudio {
         nanite_orbit_cb.set_content(Some(boxed_text("Auto Orbit Camera")));
         nanite_orbit_cb.set_is_checked(Some(false));
 
+        // Wavefront OBJ / MTL Attribute Editor controls
+        let obj_stats_lbl = mono_label("PBR_Showcase.obj (ready)", 10.0, STUDIO_TEXT_PRIMARY);
+        let obj_import_btn = studio_button("Import .OBJ / .MTL File...");
+        obj_import_btn.set_padding(Thickness::new(7.0, 3.0, 7.0, 3.0));
+        obj_import_btn.set_font_size(10.5);
+        obj_import_btn.set_background(Some(brush(STUDIO_ACCENT)));
+
+        let obj_samples_wrap = WrapPanel::new();
+        let mut obj_sample_buttons = Vec::new();
+        for preset in ObjSamplePreset::ALL {
+            let b = studio_button(preset.title());
+            b.set_margin(Thickness::new(0.0, 0.0, 3.0, 3.0));
+            b.set_padding(Thickness::new(5.0, 2.0, 5.0, 2.0));
+            b.set_font_size(10.0);
+            obj_samples_wrap.children().add(b.clone());
+            obj_sample_buttons.push((preset, b));
+        }
+
+        let obj_modes_wrap = WrapPanel::new();
+        let mut obj_mode_buttons = Vec::new();
+        for mode in ObjRenderMode::ALL {
+            let b = studio_button(mode.label());
+            b.set_margin(Thickness::new(0.0, 0.0, 3.0, 3.0));
+            b.set_padding(Thickness::new(5.0, 2.0, 5.0, 2.0));
+            b.set_font_size(10.0);
+            obj_modes_wrap.children().add(b.clone());
+            obj_mode_buttons.push((mode, b));
+        }
+
+        let obj_curves_cb = CheckBox::new();
+        obj_curves_cb.set_content(Some(boxed_text("Show Polylines & NURBS Curves")));
+        obj_curves_cb.set_is_checked(Some(obj_config.show_curves_and_lines));
+        let obj_points_cb = CheckBox::new();
+        obj_points_cb.set_content(Some(boxed_text("Show Point Clouds (p)")));
+        obj_points_cb.set_is_checked(Some(obj_config.show_points));
+        let obj_floor_cb = CheckBox::new();
+        obj_floor_cb.set_content(Some(boxed_text("Show Studio Grid Floor")));
+        obj_floor_cb.set_is_checked(Some(obj_config.show_studio_floor));
+        let obj_orbit_cb = CheckBox::new();
+        obj_orbit_cb.set_content(Some(boxed_text("Auto Orbit Turntable")));
+        obj_orbit_cb.set_is_checked(Some(false));
+
+        let obj_pipe_wrap = WrapPanel::new();
+        let obj_send_rt_btn = studio_button("Send to Ray Tracer");
+        obj_send_rt_btn.set_margin(Thickness::new(0.0, 0.0, 3.0, 3.0));
+        obj_send_rt_btn.set_padding(Thickness::new(6.0, 2.0, 6.0, 2.0));
+        obj_send_rt_btn.set_font_size(10.0);
+        let obj_send_nanite1_btn = studio_button("Nanite 1x");
+        obj_send_nanite1_btn.set_margin(Thickness::new(0.0, 0.0, 3.0, 3.0));
+        obj_send_nanite1_btn.set_padding(Thickness::new(6.0, 2.0, 6.0, 2.0));
+        obj_send_nanite1_btn.set_font_size(10.0);
+        let obj_send_nanite64_btn = studio_button("Nanite 64x");
+        obj_send_nanite64_btn.set_margin(Thickness::new(0.0, 0.0, 3.0, 3.0));
+        obj_send_nanite64_btn.set_padding(Thickness::new(6.0, 2.0, 6.0, 2.0));
+        obj_send_nanite64_btn.set_font_size(10.0);
+        let obj_send_nanite256_btn = studio_button("Nanite 256x");
+        obj_send_nanite256_btn.set_margin(Thickness::new(0.0, 0.0, 3.0, 3.0));
+        obj_send_nanite256_btn.set_padding(Thickness::new(6.0, 2.0, 6.0, 2.0));
+        obj_send_nanite256_btn.set_font_size(10.0);
+        obj_pipe_wrap.children().add(obj_send_rt_btn.clone());
+        obj_pipe_wrap.children().add(obj_send_nanite1_btn.clone());
+        obj_pipe_wrap.children().add(obj_send_nanite64_btn.clone());
+        obj_pipe_wrap.children().add(obj_send_nanite256_btn.clone());
+
         let (attribute_editor_grid, ae_grid_source) = build_property_tree_grid_with_source(
             "Attribute",
             "Control",
@@ -1114,6 +1284,21 @@ impl RayTracingStudio {
                         PropertyRow::item("Turntable", None, nanite_orbit_cb.clone().upcast()),
                     ],
                 ),
+                PropertyRow::section(
+                    "WAVEFRONT OBJ / MTL",
+                    "wgpu",
+                    vec![
+                        PropertyRow::item("Active Asset", None, obj_stats_lbl.clone().upcast()),
+                        PropertyRow::item("Load File", None, obj_import_btn.clone().upcast()),
+                        PropertyRow::item("OBJ Samples", None, obj_samples_wrap.upcast()),
+                        PropertyRow::item("Shading Mode", None, obj_modes_wrap.upcast()),
+                        PropertyRow::item("Curves / l", None, obj_curves_cb.clone().upcast()),
+                        PropertyRow::item("Points / p", None, obj_points_cb.clone().upcast()),
+                        PropertyRow::item("Studio Floor", None, obj_floor_cb.clone().upcast()),
+                        PropertyRow::item("Turntable", None, obj_orbit_cb.clone().upcast()),
+                        PropertyRow::item("Cross-Engine", None, obj_pipe_wrap.upcast()),
+                    ],
+                ),
             ],
             true,
         );
@@ -1132,6 +1317,7 @@ impl RayTracingStudio {
             (1usize, "Sky"),
             (2usize, "UI RT"),
             (3usize, "Nanite"),
+            (4usize, "OBJ"),
         ] {
             let b = studio_button(title);
             b.set_padding(Thickness::new(5.0, 2.0, 5.0, 2.0));
@@ -1332,6 +1518,7 @@ impl RayTracingStudio {
             DOCK_ID_VIEWPORT_NANITE.to_owned(),
             viewport_nanite_pane.upcast(),
         );
+        dock_views.insert(DOCK_ID_VIEWPORT_OBJ.to_owned(), viewport_obj_pane.upcast());
         dock_views.insert(DOCK_ID_CHANNEL_BOX.to_owned(), channel_box_pane.upcast());
         dock_views.insert(
             DOCK_ID_ATTRIBUTE_EDITOR.to_owned(),
@@ -1373,11 +1560,17 @@ impl RayTracingStudio {
             17.0,
             "Layout: Nanite 100M+ Virtualized Geometry",
         );
+        let tb_ws_obj = toolbox_icon_button(
+            ICON_OBJ_MESH,
+            17.0,
+            "Layout: Wavefront OBJ / MTL Studio (wgpu PBR -> RT & Nanite)",
+        );
         let tb_ws_expert = toolbox_icon_button(ICON_LAYOUT_SINGLE, 17.0, "Layout: Expert Viewport");
         toolbox_stack.children().add(tb_ws_classic.clone());
         toolbox_stack.children().add(tb_ws_render.clone());
         toolbox_stack.children().add(tb_ws_uifx.clone());
         toolbox_stack.children().add(tb_ws_nanite.clone());
+        toolbox_stack.children().add(tb_ws_obj.clone());
         toolbox_stack.children().add(tb_ws_expert.clone());
         toolbox_stack.children().add(h_divider());
 
@@ -1650,6 +1843,7 @@ impl RayTracingStudio {
             presenter_3d: RefCell::new(ViewportPresenter::new()),
             presenter_uifx: RefCell::new(ViewportPresenter::new()),
             presenter_nanite: RefCell::new(ViewportPresenter::new()),
+            presenter_obj: RefCell::new(ViewportPresenter::new()),
             header_bars,
             ribbon_bar,
             dock,
@@ -1664,6 +1858,10 @@ impl RayTracingStudio {
             viewport_nanite_image,
             nanite_hud_line1,
             nanite_hud_line2,
+            viewport_obj_stage,
+            viewport_obj_image,
+            obj_hud_line1,
+            obj_hud_line2,
             toolbox_buttons,
             scene_browser_buttons,
             cb_node_header,
@@ -1742,6 +1940,13 @@ impl RayTracingStudio {
             nanite_hiz_cb,
             nanite_cone_cb,
             nanite_orbit_cb,
+            obj_stats_lbl,
+            obj_sample_buttons,
+            obj_mode_buttons,
+            obj_curves_cb,
+            obj_points_cb,
+            obj_floor_cb,
+            obj_orbit_cb,
             tier_buttons,
             res_buttons,
             tone_buttons,
@@ -1794,6 +1999,7 @@ impl RayTracingStudio {
             tb_ws_render,
             tb_ws_uifx,
             tb_ws_nanite,
+            tb_ws_obj,
             tb_ws_expert,
             tb_frame_btn,
             tb_fit_btn,
@@ -1808,6 +2014,11 @@ impl RayTracingStudio {
             uifx_gi_sl,
             nanite_err_sl,
             nanite_swhw_sl,
+            obj_import_btn,
+            obj_send_rt_btn,
+            obj_send_nanite1_btn,
+            obj_send_nanite64_btn,
+            obj_send_nanite256_btn,
         );
 
         studio.rebuild_outliner();
@@ -1844,6 +2055,203 @@ impl RayTracingStudio {
         self.ae_grid_source.collapse_all();
         self.ae_grid_source.expand(&IndexPath::new(3));
         self.refresh_chrome_states();
+    }
+
+    /// Focus the Wavefront OBJ / MTL workspace (`wgpu 31` 4× MSAA PBR), optionally loading a built-in sample.
+    pub fn focus_obj_workspace(self: &Rc<Self>, preset: Option<ObjSamplePreset>) {
+        if let Some(p) = preset {
+            self.handle_ribbon_command(StudioRibbonCommand::LoadObjSample(p));
+        } else {
+            self.handle_ribbon_command(StudioRibbonCommand::ApplyWorkspace(
+                StudioWorkspacePreset::WavefrontObjStudio,
+            ));
+        }
+        self.ribbon_bar.select_tab_index(6);
+        self.ae_grid_source.collapse_all();
+        self.ae_grid_source.expand(&IndexPath::new(4));
+        self.refresh_chrome_states();
+    }
+
+    /// Load an arbitrary parsed Wavefront [`ObjScene`] into the OBJ viewport (`wgpu 31` PBR) and focus it.
+    pub fn load_obj_scene_into_studio(self: &Rc<Self>, scene: ObjScene) {
+        let (name, tris, subs, mats, texs, curves, pts) = (
+            scene.name.clone(),
+            scene.stats.triangle_count,
+            scene.submeshes.len(),
+            scene.materials.len(),
+            scene.textures.len(),
+            scene.polylines.len(),
+            scene.stats.point_count,
+        );
+        let cam = ObjCamera::frame_bounds(scene.bounds_min, scene.bounds_max);
+        {
+            let mut st = self.state.borrow_mut();
+            if let Some(r) = st.obj_renderer.as_mut() {
+                r.set_scene(scene);
+            } else {
+                st.obj_renderer = Some(ObjWgpuRenderer::new(scene));
+            }
+            st.obj_camera = cam;
+            st.active_menu_set = 6;
+            st.active_workspace = StudioWorkspacePreset::WavefrontObjStudio;
+        }
+        self.dock.focus_document(DOCK_ID_VIEWPORT_OBJ);
+        self.dock.focus_right_tab(DOCK_ID_ATTRIBUTE_EDITOR);
+        self.ribbon_bar.select_tab_index(6);
+        self.ae_grid_source.collapse_all();
+        self.ae_grid_source.expand(&IndexPath::new(4));
+        self.obj_stats_lbl.set_text(Some(&format!(
+            "{name} ({tris} tris, {subs} sub, {mats} mtl, {texs} tex)"
+        )));
+        self.cmd_result_lbl
+            .set_foreground(Some(brush(STUDIO_LIVE_GREEN)));
+        self.cmd_result_lbl.set_text(Some(&format!(
+            "// Result: Loaded OBJ '{name}' ({tris} tris, {subs} submeshes, {mats} mtls, {texs} tex, {curves} curves, {pts} pts)"
+        )));
+        self.refresh_chrome_states();
+        self.render_one_step(false);
+    }
+
+    /// Open a native OS file picker on Desktop or HTML5 `<input type="file">` picker in Browser.
+    fn trigger_obj_file_import(self: &Rc<Self>) {
+        #[cfg(target_os = "emscripten")]
+        {
+            let opened = browser_obj_bridge::open_file_picker();
+            self.cmd_result_lbl
+                .set_foreground(Some(brush(STUDIO_LIVE_GREEN)));
+            self.cmd_result_lbl.set_text(Some(if opened {
+                "// Select .obj (plus optional .mtl & texture images) or drag-and-drop files onto the window"
+            } else {
+                "// Drop .obj + .mtl + texture files directly onto the browser viewport"
+            }));
+        }
+
+        #[cfg(not(target_os = "emscripten"))]
+        {
+            match pick_desktop_obj_file() {
+                Ok(Some(path)) => {
+                    match ferroui_obj::load_obj_file(&path, ObjLoadOptions::default()) {
+                        Ok(scene) => self.load_obj_scene_into_studio(scene),
+                        Err(err) => {
+                            self.cmd_result_lbl
+                                .set_foreground(Some(brush(STUDIO_AXIS_X)));
+                            self.cmd_result_lbl
+                                .set_text(Some(&format!("// Error loading OBJ: {err}")));
+                        }
+                    }
+                }
+                Ok(None) => {
+                    self.cmd_result_lbl
+                        .set_foreground(Some(brush(STUDIO_TEXT_SECONDARY)));
+                    self.cmd_result_lbl.set_text(Some(
+                        "// OBJ import cancelled (tip: run 'loadobj <path>' in Command Line)",
+                    ));
+                }
+                Err(err) => {
+                    self.cmd_result_lbl
+                        .set_foreground(Some(brush(STUDIO_AXIS_X)));
+                    self.cmd_result_lbl.set_text(Some(&format!(
+                        "// File picker unavailable ({err}); use 'loadobj /path/to/model.obj' below"
+                    )));
+                }
+            }
+        }
+    }
+
+    /// Poll pending Browser drag-and-drop / `<input type="file">` OBJ uploads on `emscripten`.
+    #[cfg(target_os = "emscripten")]
+    fn poll_browser_obj_import(&self) {
+        if !browser_obj_bridge::has_pending_import() {
+            return;
+        }
+        let name = browser_obj_bridge::pending_name();
+        let obj_text = browser_obj_bridge::pending_obj_text();
+        let mut resolver = ferroui_obj::MemoryAssetResolver::new();
+        let mtl_count = browser_obj_bridge::pending_mtl_count();
+        for i in 0..mtl_count {
+            let mname = browser_obj_bridge::pending_mtl_name(i);
+            let mtext = browser_obj_bridge::pending_mtl_text(i);
+            if !mname.is_empty() {
+                resolver.insert_text(mname, mtext);
+            }
+        }
+        let tex_count = browser_obj_bridge::pending_tex_count();
+        for i in 0..tex_count {
+            let tname = browser_obj_bridge::pending_tex_name(i);
+            let w = browser_obj_bridge::pending_tex_width(i);
+            let h = browser_obj_bridge::pending_tex_height(i);
+            let val = browser_obj_bridge::pending_tex_rgba(i);
+            if !tname.is_empty() && w > 0 && h > 0 && !val.is_null() && !val.is_undefined() {
+                let arr = js_sys::Uint8Array::new(&val);
+                let mut rgba8 = vec![0u8; arr.length() as usize];
+                arr.copy_to(&mut rgba8);
+                if rgba8.len() == (w as usize) * (h as usize) * 4 {
+                    resolver.insert_texture(
+                        tname.clone(),
+                        ferroui_obj::ObjTexture {
+                            name: tname,
+                            width: w,
+                            height: h,
+                            rgba8,
+                            srgb: true,
+                        },
+                    );
+                }
+            }
+        }
+        browser_obj_bridge::clear_pending();
+
+        if obj_text.is_empty() {
+            return;
+        }
+        let scene = match ferroui_obj::parse_obj_str(
+            &name,
+            &obj_text,
+            Some(&resolver),
+            ObjLoadOptions::default(),
+        ) {
+            Ok(s) => s,
+            Err(err) => {
+                self.cmd_result_lbl
+                    .set_foreground(Some(brush(STUDIO_AXIS_X)));
+                self.cmd_result_lbl.set_text(Some(&format!(
+                    "// Error parsing browser OBJ '{name}': {err}"
+                )));
+                return;
+            }
+        };
+        let (tris, subs, mats, texs) = (
+            scene.stats.triangle_count,
+            scene.submeshes.len(),
+            scene.materials.len(),
+            scene.textures.len(),
+        );
+        let cam = ObjCamera::frame_bounds(scene.bounds_min, scene.bounds_max);
+        if let Ok(mut st) = self.state.try_borrow_mut() {
+            if let Some(r) = st.obj_renderer.as_mut() {
+                r.set_scene(scene);
+            } else {
+                st.obj_renderer = Some(ObjWgpuRenderer::new(scene));
+            }
+            st.obj_camera = cam;
+            st.active_menu_set = 6;
+            st.active_workspace = StudioWorkspacePreset::WavefrontObjStudio;
+        }
+        self.dock.focus_document(DOCK_ID_VIEWPORT_OBJ);
+        self.dock.focus_right_tab(DOCK_ID_ATTRIBUTE_EDITOR);
+        self.ribbon_bar.select_tab_index(6);
+        self.ae_grid_source.collapse_all();
+        self.ae_grid_source.expand(&IndexPath::new(4));
+        self.obj_stats_lbl.set_text(Some(&format!(
+            "{name} ({tris} tris, {subs} sub, {mats} mtl, {texs} tex)"
+        )));
+        self.cmd_result_lbl
+            .set_foreground(Some(brush(STUDIO_LIVE_GREEN)));
+        self.cmd_result_lbl.set_text(Some(&format!(
+            "// Result: Imported browser OBJ '{name}' ({tris} tris, {mats} mtls, {texs} tex)"
+        )));
+        self.refresh_chrome_states();
+        self.render_one_step(false);
     }
 
     /// Dispatch a command originating from `FerroRibbon` (File menu, QAT, or any Shelf tab).
@@ -2271,17 +2679,165 @@ impl RayTracingStudio {
                 self.refresh_chrome_states();
                 self.render_one_step(false);
             }
+            StudioRibbonCommand::ImportObjFileDialog => {
+                self.trigger_obj_file_import();
+            }
+            StudioRibbonCommand::LoadObjSample(preset) => {
+                let scene = build_sample_obj_scene(preset);
+                self.state.borrow_mut().obj_preset = preset;
+                self.load_obj_scene_into_studio(scene);
+            }
+            StudioRibbonCommand::SetObjRenderMode(mode) => {
+                {
+                    let mut st = self.state.borrow_mut();
+                    st.obj_config.mode = mode;
+                    st.active_menu_set = 6;
+                    st.active_workspace = StudioWorkspacePreset::WavefrontObjStudio;
+                }
+                self.dock.focus_document(DOCK_ID_VIEWPORT_OBJ);
+                self.refresh_chrome_states();
+                self.render_one_step(false);
+            }
+            StudioRibbonCommand::ToggleObjCurves => {
+                {
+                    let mut st = self.state.borrow_mut();
+                    st.obj_config.show_curves_and_lines = !st.obj_config.show_curves_and_lines;
+                }
+                self.dock.focus_document(DOCK_ID_VIEWPORT_OBJ);
+                self.refresh_chrome_states();
+                self.render_one_step(false);
+            }
+            StudioRibbonCommand::ToggleObjPoints => {
+                {
+                    let mut st = self.state.borrow_mut();
+                    st.obj_config.show_points = !st.obj_config.show_points;
+                }
+                self.dock.focus_document(DOCK_ID_VIEWPORT_OBJ);
+                self.refresh_chrome_states();
+                self.render_one_step(false);
+            }
+            StudioRibbonCommand::ToggleObjAutoOrbit => {
+                {
+                    let mut st = self.state.borrow_mut();
+                    st.obj_auto_orbit = !st.obj_auto_orbit;
+                }
+                self.dock.focus_document(DOCK_ID_VIEWPORT_OBJ);
+                self.refresh_chrome_states();
+            }
+            StudioRibbonCommand::ResetObjCamera => {
+                {
+                    let mut st = self.state.borrow_mut();
+                    if let Some(r) = st.obj_renderer.as_ref() {
+                        let sc = r.scene();
+                        st.obj_camera = ObjCamera::frame_bounds(sc.bounds_min, sc.bounds_max);
+                    } else {
+                        st.obj_camera = ObjCamera::default();
+                    }
+                }
+                self.dock.focus_document(DOCK_ID_VIEWPORT_OBJ);
+                self.refresh_chrome_states();
+                self.render_one_step(false);
+            }
+            StudioRibbonCommand::SendObjToRayTracer => {
+                let (obj_name, imported, tris) = {
+                    let mut st = self.state.borrow_mut();
+                    if st.obj_renderer.is_none() {
+                        let sc = build_sample_obj_scene(st.obj_preset);
+                        st.obj_camera = ObjCamera::frame_bounds(sc.bounds_min, sc.bounds_max);
+                        st.obj_renderer = Some(ObjWgpuRenderer::new(sc));
+                    }
+                    let obj_clone = st
+                        .obj_renderer
+                        .as_ref()
+                        .expect("obj renderer")
+                        .scene()
+                        .clone();
+                    let name = obj_clone.name.clone();
+                    let imported = st.engine.import_obj_scene(&obj_clone, true);
+                    let tris = st.engine.triangle_count();
+                    st.realtime_playing = false;
+                    st.active_menu_set = 3;
+                    st.active_workspace = StudioWorkspacePreset::RenderingLookDev;
+                    (name, imported, tris)
+                };
+                self.dock.focus_document(DOCK_ID_VIEWPORT_3D);
+                self.dock.focus_left_tab(DOCK_ID_OUTLINER);
+                self.dock.focus_right_tab(DOCK_ID_ATTRIBUTE_EDITOR);
+                self.ribbon_bar.select_tab_index(3);
+                self.cmd_result_lbl
+                    .set_foreground(Some(brush(STUDIO_LIVE_GREEN)));
+                self.cmd_result_lbl.set_text(Some(&format!(
+                    "// Result: Sent OBJ '{obj_name}' to ProGPU Ray Tracer ({imported} meshes, {tris} tris, BLAS/TLAS/BVH)"
+                )));
+                self.rebuild_outliner();
+                self.sync_inspector_from_document();
+                self.refresh_chrome_states();
+                self.render_one_step(false);
+            }
+            StudioRibbonCommand::SendObjToNanite(grid_dim) => {
+                let (obj_name, vtris, insts) = {
+                    let mut st = self.state.borrow_mut();
+                    if st.obj_renderer.is_none() {
+                        let sc = build_sample_obj_scene(st.obj_preset);
+                        st.obj_camera = ObjCamera::frame_bounds(sc.bounds_min, sc.bounds_max);
+                        st.obj_renderer = Some(ObjWgpuRenderer::new(sc));
+                    }
+                    let obj_clone = st
+                        .obj_renderer
+                        .as_ref()
+                        .expect("obj renderer")
+                        .scene()
+                        .clone();
+                    let name = obj_clone.name.clone();
+                    let cam = if let Some(eng) = st.nanite_engine.as_mut() {
+                        eng.load_obj_scene(&obj_clone, grid_dim)
+                    } else {
+                        let mut eng = NaniteEngine::new(st.nanite_preset);
+                        let c = eng.load_obj_scene(&obj_clone, grid_dim);
+                        st.nanite_engine = Some(eng);
+                        c
+                    };
+                    st.nanite_camera = cam;
+                    st.active_menu_set = 5;
+                    st.active_workspace = StudioWorkspacePreset::NaniteVirtualGeo;
+                    let (vt, ic) = st
+                        .nanite_engine
+                        .as_ref()
+                        .map(|e| (e.scene().total_virtual_triangles, e.scene().instances.len()))
+                        .unwrap_or((0, 0));
+                    (name, vt, ic)
+                };
+                self.dock.focus_document(DOCK_ID_VIEWPORT_NANITE);
+                self.dock.focus_right_tab(DOCK_ID_ATTRIBUTE_EDITOR);
+                self.ribbon_bar.select_tab_index(5);
+                self.ae_grid_source.collapse_all();
+                self.ae_grid_source.expand(&IndexPath::new(3));
+                self.cmd_result_lbl
+                    .set_foreground(Some(brush(STUDIO_LIVE_GREEN)));
+                self.cmd_result_lbl.set_text(Some(&format!(
+                    "// Result: Built Nanite Cluster DAG from OBJ '{obj_name}' ({:.2}M virtual tris, {insts} instances)",
+                    vtris as f64 / 1.0e6
+                )));
+                self.refresh_chrome_states();
+                self.render_one_step(false);
+            }
             StudioRibbonCommand::ApplyWorkspace(ws) => {
                 {
                     let mut st = self.state.borrow_mut();
                     st.active_workspace = ws;
                     if ws == StudioWorkspacePreset::NaniteVirtualGeo {
                         st.active_menu_set = 5;
+                    } else if ws == StudioWorkspacePreset::WavefrontObjStudio {
+                        st.active_menu_set = 6;
                     }
                 }
                 self.dock.apply_workspace(ws);
                 if ws == StudioWorkspacePreset::NaniteVirtualGeo {
                     self.ribbon_bar.select_tab_index(5);
+                } else if ws == StudioWorkspacePreset::WavefrontObjStudio {
+                    self.ribbon_bar.select_tab_index(6);
+                    self.ae_grid_source.collapse_all();
+                    self.ae_grid_source.expand(&IndexPath::new(4));
                 }
                 self.refresh_chrome_states();
                 self.render_one_step(false);
@@ -2297,12 +2853,15 @@ impl RayTracingStudio {
                 if id == DOCK_ID_VIEWPORT_NANITE {
                     self.state.borrow_mut().active_menu_set = 5;
                     self.ribbon_bar.select_tab_index(5);
+                } else if id == DOCK_ID_VIEWPORT_OBJ {
+                    self.state.borrow_mut().active_menu_set = 6;
+                    self.ribbon_bar.select_tab_index(6);
                 }
                 self.refresh_chrome_states();
                 self.render_one_step(false);
             }
             StudioRibbonCommand::SelectMenuSet(idx) => {
-                let clamped = idx.min(5);
+                let clamped = idx.min(6);
                 self.state.borrow_mut().active_menu_set = clamped;
                 self.ribbon_bar.select_tab_index(clamped);
                 self.refresh_chrome_states();
@@ -2334,6 +2893,13 @@ impl RayTracingStudio {
                         self.dock.focus_right_tab(DOCK_ID_ATTRIBUTE_EDITOR);
                         5
                     }
+                    "wavefront_obj" => {
+                        self.dock.focus_document(DOCK_ID_VIEWPORT_OBJ);
+                        self.dock.focus_right_tab(DOCK_ID_ATTRIBUTE_EDITOR);
+                        self.ae_grid_source.collapse_all();
+                        self.ae_grid_source.expand(&IndexPath::new(4));
+                        6
+                    }
                     _ => {
                         self.dock.focus_document(DOCK_ID_VIEWPORT_3D);
                         0
@@ -2345,7 +2911,7 @@ impl RayTracingStudio {
             }
             StudioRibbonCommand::ShowHelp => {
                 self.cmd_result_lbl.set_text(Some(
-                    "// Commands: polyCube | polySphere | polyTorus | move X Y Z | rot X Y Z | scale S | subdiv | dup | del | undo | redo",
+                    "// Commands: loadobj <file.obj> | polyCube | polySphere | polyTorus | move X Y Z | rot X Y Z | scale S | subdiv | dup | del | undo | redo",
                 ));
             }
         }
@@ -2417,10 +2983,34 @@ impl RayTracingStudio {
         self.render_one_step(false);
     }
 
-    fn execute_script_from_input(&self) {
+    fn execute_script_from_input(self: &Rc<Self>) {
         let cmd_text = self.cmd_input.text().unwrap_or_default();
-        if cmd_text.trim().is_empty() {
+        let trimmed = cmd_text.trim();
+        if trimmed.is_empty() {
             return;
+        }
+        // Handle `loadobj <path>` / `obj_import <path>` directly in the Studio Command Line!
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.starts_with("loadobj ") || lower.starts_with("obj_import ") {
+            let path = trimmed
+                .split_once(char::is_whitespace)
+                .map(|(_, p)| p.trim().trim_matches('"').trim_matches('\''))
+                .unwrap_or("");
+            if !path.is_empty() {
+                match ferroui_obj::load_obj_file(path, ObjLoadOptions::default()) {
+                    Ok(scene) => {
+                        self.cmd_input.set_text(Some(""));
+                        self.load_obj_scene_into_studio(scene);
+                    }
+                    Err(err) => {
+                        self.cmd_result_lbl
+                            .set_foreground(Some(brush(STUDIO_AXIS_X)));
+                        self.cmd_result_lbl
+                            .set_text(Some(&format!("// Error: {err}")));
+                    }
+                }
+                return;
+            }
         }
         let outcome = {
             let mut st = self.state.borrow_mut();
@@ -2461,6 +3051,7 @@ impl RayTracingStudio {
         tb_ws_render: Ref<Button>,
         tb_ws_uifx: Ref<Button>,
         tb_ws_nanite: Ref<Button>,
+        tb_ws_obj: Ref<Button>,
         tb_ws_expert: Ref<Button>,
         tb_frame_btn: Ref<Button>,
         tb_fit_btn: Ref<Button>,
@@ -2475,6 +3066,11 @@ impl RayTracingStudio {
         uifx_gi_sl: Ref<Slider>,
         nanite_err_sl: Ref<Slider>,
         nanite_swhw_sl: Ref<Slider>,
+        obj_import_btn: Ref<Button>,
+        obj_send_rt_btn: Ref<Button>,
+        obj_send_nanite1_btn: Ref<Button>,
+        obj_send_nanite64_btn: Ref<Button>,
+        obj_send_nanite256_btn: Ref<Button>,
     ) {
         // Outliner search filter live rebuild
         {
@@ -2532,6 +3128,16 @@ impl RayTracingStudio {
                 if let Some(studio) = s.upgrade() {
                     studio.handle_ribbon_command(StudioRibbonCommand::ApplyWorkspace(
                         StudioWorkspacePreset::NaniteVirtualGeo,
+                    ));
+                }
+            });
+        }
+        {
+            let s = Rc::downgrade(self);
+            tb_ws_obj.click(move |_, _| {
+                if let Some(studio) = s.upgrade() {
+                    studio.handle_ribbon_command(StudioRibbonCommand::ApplyWorkspace(
+                        StudioWorkspacePreset::WavefrontObjStudio,
                     ));
                 }
             });
@@ -3176,6 +3782,99 @@ impl RayTracingStudio {
             });
         }
 
+        // Wavefront OBJ / MTL Import, Samples, Shading Modes, Overlays & Cross-Engine Pipeline
+        {
+            let s = Rc::downgrade(self);
+            obj_import_btn.click(move |_, _| {
+                if let Some(studio) = s.upgrade() {
+                    studio.handle_ribbon_command(StudioRibbonCommand::ImportObjFileDialog);
+                }
+            });
+        }
+        for (p, btn) in &self.obj_sample_buttons {
+            let s = Rc::downgrade(self);
+            let preset = *p;
+            btn.click(move |_, _| {
+                if let Some(studio) = s.upgrade() {
+                    studio.handle_ribbon_command(StudioRibbonCommand::LoadObjSample(preset));
+                }
+            });
+        }
+        for (m, btn) in &self.obj_mode_buttons {
+            let s = Rc::downgrade(self);
+            let mode = *m;
+            btn.click(move |_, _| {
+                if let Some(studio) = s.upgrade() {
+                    studio.handle_ribbon_command(StudioRibbonCommand::SetObjRenderMode(mode));
+                }
+            });
+        }
+        {
+            let s = Rc::downgrade(self);
+            self.obj_curves_cb.click(move |_, _| {
+                if let Some(studio) = s.upgrade()
+                    && !studio.syncing_controls.get()
+                {
+                    studio.handle_ribbon_command(StudioRibbonCommand::ToggleObjCurves);
+                }
+            });
+        }
+        {
+            let s = Rc::downgrade(self);
+            self.obj_points_cb.click(move |_, _| {
+                if let Some(studio) = s.upgrade()
+                    && !studio.syncing_controls.get()
+                {
+                    studio.handle_ribbon_command(StudioRibbonCommand::ToggleObjPoints);
+                }
+            });
+        }
+        {
+            let s = Rc::downgrade(self);
+            self.obj_floor_cb.click(move |_, _| {
+                if let Some(studio) = s.upgrade()
+                    && !studio.syncing_controls.get()
+                {
+                    if let Ok(mut st) = studio.state.try_borrow_mut() {
+                        st.obj_config.show_studio_floor = !st.obj_config.show_studio_floor;
+                    }
+                    if studio.dock.is_obj_document_active() {
+                        studio.render_one_step(false);
+                    }
+                }
+            });
+        }
+        {
+            let s = Rc::downgrade(self);
+            self.obj_orbit_cb.click(move |_, _| {
+                if let Some(studio) = s.upgrade()
+                    && !studio.syncing_controls.get()
+                {
+                    studio.handle_ribbon_command(StudioRibbonCommand::ToggleObjAutoOrbit);
+                }
+            });
+        }
+        {
+            let s = Rc::downgrade(self);
+            obj_send_rt_btn.click(move |_, _| {
+                if let Some(studio) = s.upgrade() {
+                    studio.handle_ribbon_command(StudioRibbonCommand::SendObjToRayTracer);
+                }
+            });
+        }
+        for (btn, grid) in [
+            (obj_send_nanite1_btn, 1u32),
+            (obj_send_nanite64_btn, 8u32),
+            (obj_send_nanite256_btn, 16u32),
+        ] {
+            let s = Rc::downgrade(self);
+            btn.click(move |_, _| {
+                if let Some(studio) = s.upgrade() {
+                    studio.handle_ribbon_command(StudioRibbonCommand::SendObjToNanite(grid));
+                }
+            });
+        }
+
         // Render Settings buttons, sliders, and checkboxes
         for (pref, btn) in &self.tier_buttons {
             let s = Rc::downgrade(self);
@@ -3350,6 +4049,7 @@ impl RayTracingStudio {
         self.wire_viewport_3d_interaction();
         self.wire_viewport_uifx_interaction();
         self.wire_viewport_nanite_interaction();
+        self.wire_viewport_obj_interaction();
         self.wire_studio_hotkeys();
     }
 
@@ -3755,6 +4455,130 @@ impl RayTracingStudio {
                                 };
                                 let factor = if dy > 0.0 { 0.88 } else { 1.13 };
                                 st.nanite_camera.dolly(factor);
+                            }
+                            e.set_handled(true);
+                            studio.render_one_step(false);
+                        }
+                    }
+                },
+            );
+        }
+    }
+
+    fn wire_viewport_obj_interaction(self: &Rc<Self>) {
+        let stage = self.viewport_obj_stage.clone();
+        {
+            let s = Rc::downgrade(self);
+            stage.add_handler(
+                InputElement::pointer_pressed_event(),
+                move |_, e: &PointerPressedEventArgs| {
+                    let Some(studio) = s.upgrade() else { return };
+                    let pt = e.get_current_point(Some(&studio.viewport_obj_stage));
+                    let shift = e.key_modifiers().contains(KeyModifiers::SHIFT);
+                    {
+                        let Ok(mut st) = studio.state.try_borrow_mut() else {
+                            return;
+                        };
+                        let action = if pt.properties.is_middle_button_pressed
+                            || (shift && pt.properties.is_left_button_pressed)
+                        {
+                            DragAction::Pan
+                        } else if pt.properties.is_right_button_pressed {
+                            DragAction::Dolly
+                        } else {
+                            DragAction::Orbit
+                        };
+                        st.obj_drag_action = action;
+                        st.obj_last_pointer = Some((pt.position.x, pt.position.y));
+                    }
+                    let target: Ref<InputElement> = studio.viewport_obj_stage.clone().upcast();
+                    e.pointer().capture(Some(&target));
+                    e.set_handled(true);
+                },
+            );
+        }
+        {
+            let s = Rc::downgrade(self);
+            stage.add_handler(
+                InputElement::pointer_moved_event(),
+                move |_, e: &PointerEventArgs| {
+                    let Some(studio) = s.upgrade() else { return };
+                    let pt = e.get_current_point(Some(&studio.viewport_obj_stage));
+                    let moved = {
+                        let Ok(mut st) = studio.state.try_borrow_mut() else {
+                            return;
+                        };
+                        if st.obj_drag_action == DragAction::None {
+                            return;
+                        }
+                        let Some((lx, ly)) = st.obj_last_pointer else {
+                            return;
+                        };
+                        let dx = (pt.position.x - lx) as f32;
+                        let dy = (pt.position.y - ly) as f32;
+                        if dx.abs() < 0.1 && dy.abs() < 0.1 {
+                            return;
+                        }
+                        st.obj_last_pointer = Some((pt.position.x, pt.position.y));
+                        match st.obj_drag_action {
+                            DragAction::Orbit => st.obj_camera.orbit(dx, dy),
+                            DragAction::Pan => st.obj_camera.pan(dx, dy),
+                            DragAction::Dolly => {
+                                st.obj_camera.dolly((1.0 + dy * 0.006).clamp(0.7, 1.35));
+                            }
+                            _ => {}
+                        }
+                        true
+                    };
+                    if moved {
+                        studio.render_one_step(false);
+                    }
+                },
+            );
+        }
+        {
+            let s = Rc::downgrade(self);
+            stage.add_handler(
+                InputElement::pointer_released_event(),
+                move |_, e: &PointerReleasedEventArgs| {
+                    if let Some(studio) = s.upgrade()
+                        && let Ok(mut st) = studio.state.try_borrow_mut()
+                    {
+                        st.obj_drag_action = DragAction::None;
+                        st.obj_last_pointer = None;
+                    }
+                    e.pointer().capture(None);
+                },
+            );
+        }
+        {
+            let s = Rc::downgrade(self);
+            stage.add_handler(
+                InputElement::pointer_capture_lost_event(),
+                move |_, _: &PointerCaptureLostEventArgs| {
+                    if let Some(studio) = s.upgrade()
+                        && let Ok(mut st) = studio.state.try_borrow_mut()
+                    {
+                        st.obj_drag_action = DragAction::None;
+                        st.obj_last_pointer = None;
+                    }
+                },
+            );
+        }
+        {
+            let s = Rc::downgrade(self);
+            stage.add_handler(
+                InputElement::pointer_wheel_changed_event(),
+                move |_, e: &PointerWheelEventArgs| {
+                    if let Some(studio) = s.upgrade() {
+                        let dy = e.delta().y as f32;
+                        if dy.abs() > 0.001 {
+                            {
+                                let Ok(mut st) = studio.state.try_borrow_mut() else {
+                                    return;
+                                };
+                                let factor = if dy > 0.0 { 0.88 } else { 1.13 };
+                                st.obj_camera.dolly(factor);
                             }
                             e.set_handled(true);
                             studio.render_one_step(false);
@@ -4257,6 +5081,51 @@ impl RayTracingStudio {
                 self.nanite_cone_cb.set_is_checked(Some(n_cone));
                 self.nanite_orbit_cb.set_is_checked(Some(n_orbit));
             }
+
+            // Sync Wavefront OBJ / MTL sample, shading mode, and overlay toggles
+            if let Ok(st) = self.state.try_borrow() {
+                let op = st.obj_preset;
+                let om = st.obj_config.mode;
+                let o_curves = st.obj_config.show_curves_and_lines;
+                let o_points = st.obj_config.show_points;
+                let o_floor = st.obj_config.show_studio_floor;
+                let o_orbit = st.obj_auto_orbit;
+                drop(st);
+
+                for (p, btn) in &self.obj_sample_buttons {
+                    btn.set_background(Some(brush(if *p == op {
+                        STUDIO_ACCENT
+                    } else {
+                        STUDIO_BTN_IDLE
+                    })));
+                }
+                for (p, t) in &self.ribbon_bar.obj_sample_toggles {
+                    t.set_is_checked(Some(*p == op));
+                }
+                for (m, btn) in &self.obj_mode_buttons {
+                    btn.set_background(Some(brush(if *m == om {
+                        STUDIO_ACCENT
+                    } else {
+                        STUDIO_BTN_IDLE
+                    })));
+                }
+                for (m, t) in &self.ribbon_bar.obj_mode_toggles {
+                    t.set_is_checked(Some(*m == om));
+                }
+                self.ribbon_bar
+                    .obj_curves_toggle
+                    .set_is_checked(Some(o_curves));
+                self.ribbon_bar
+                    .obj_points_toggle
+                    .set_is_checked(Some(o_points));
+                self.ribbon_bar
+                    .obj_orbit_toggle
+                    .set_is_checked(Some(o_orbit));
+                self.obj_curves_cb.set_is_checked(Some(o_curves));
+                self.obj_points_cb.set_is_checked(Some(o_points));
+                self.obj_floor_cb.set_is_checked(Some(o_floor));
+                self.obj_orbit_cb.set_is_checked(Some(o_orbit));
+            }
         }
 
         self.refresh_status_bar();
@@ -4396,8 +5265,12 @@ impl RayTracingStudio {
         if self.tick_guard.get() {
             return;
         }
+        #[cfg(target_os = "emscripten")]
+        self.poll_browser_obj_import();
+
         let is_uifx = self.dock.is_uifx_document_active();
         let is_nanite = self.dock.is_nanite_document_active();
+        let is_obj = self.dock.is_obj_document_active();
         let (should_step, interactive, new_frame) = {
             let Ok(mut st) = self.state.try_borrow_mut() else {
                 return;
@@ -4413,16 +5286,28 @@ impl RayTracingStudio {
                 if st.nanite_auto_orbit {
                     st.nanite_camera.orbit(1.8, 0.0);
                 }
-                let moving = st.nanite_auto_orbit
+                // On Browser WebGPU keep ticking to harvest async readback frames cleanly
+                #[cfg(target_os = "emscripten")]
+                let keep_alive = {
+                    let _ = need_init;
+                    true
+                };
+                #[cfg(not(target_os = "emscripten"))]
+                let keep_alive = st.nanite_auto_orbit
                     || st.nanite_drag_action != DragAction::None
                     || need_init
                     || st.nanite_last_telemetry.is_none();
-                // On Browser WebGPU keep ticking to harvest async readback frames cleanly
-                #[cfg(target_os = "emscripten")]
-                let keep_alive = true;
-                #[cfg(not(target_os = "emscripten"))]
-                let keep_alive = moving;
                 (keep_alive, false, None)
+            } else if is_obj {
+                let need_init = st.obj_renderer.is_none();
+                if st.obj_auto_orbit {
+                    st.obj_camera.orbit(1.6, 0.0);
+                }
+                let moving = st.obj_auto_orbit
+                    || st.obj_drag_action != DragAction::None
+                    || need_init
+                    || st.obj_last_telemetry.is_none();
+                (moving, false, None)
             } else {
                 let dragging = st.drag_action != DragAction::None;
                 if st.interactive_cooldown > 0 {
@@ -4568,6 +5453,81 @@ impl RayTracingStudio {
             return;
         }
 
+        if self.dock.is_obj_document_active() {
+            let res = {
+                let Ok(mut st) = self.state.try_borrow_mut() else {
+                    return;
+                };
+                if st.obj_renderer.is_none() {
+                    let scene = build_sample_obj_scene(st.obj_preset);
+                    st.obj_camera = ObjCamera::frame_bounds(scene.bounds_min, scene.bounds_max);
+                    st.obj_renderer = Some(ObjWgpuRenderer::new(scene));
+                }
+                let cam = st.obj_camera;
+                let cfg = st.obj_config;
+                let name = st
+                    .obj_renderer
+                    .as_ref()
+                    .expect("obj renderer")
+                    .scene()
+                    .name
+                    .clone();
+                let rendered = st
+                    .obj_renderer
+                    .as_mut()
+                    .expect("obj renderer")
+                    .render(&cam, &cfg);
+                (name, cfg.mode.label(), rendered)
+            };
+            let (scene_name, mode_label, rendered) = res;
+            if let Ok((rgba, report)) = rendered {
+                if let Ok(mut presenter) = self.presenter_obj.try_borrow_mut() {
+                    presenter.present(&self.viewport_obj_image, report.width, report.height, &rgba);
+                }
+                if let Ok(mut st) = self.state.try_borrow_mut() {
+                    st.obj_last_telemetry = Some(report.clone());
+                }
+                self.obj_stats_lbl.set_text(Some(&format!(
+                    "{scene_name} ({} tris, {} sub, {} mtl, {} tex)",
+                    report.triangle_count,
+                    report.submesh_count,
+                    report.material_count,
+                    report.texture_count
+                )));
+                self.obj_hud_line1.set_text(Some(&format!(
+                    "OBJ: {scene_name}  ·  {} tris  ·  {} submeshes  ·  {} mtls  ·  {} tex  ·  {}",
+                    report.triangle_count,
+                    report.submesh_count,
+                    report.material_count,
+                    report.texture_count,
+                    mode_label,
+                )));
+                self.obj_hud_line2.set_text(Some(&format!(
+                    "{}×{}  ·  {:.0} FPS ({:.2} ms)  ·  {} curves/lines  ·  {} pts  ·  {}",
+                    report.width,
+                    report.height,
+                    report.smoothed_fps.min(9999.0),
+                    report.render_ms,
+                    report.polyline_count,
+                    report.point_count,
+                    report.backend_label,
+                )));
+                self.tier_badge.set_background(Some(brush(STUDIO_ACCENT)));
+                self.tier_badge_text.set_text(Some("Wavefront OBJ wgpu"));
+                self.telemetry_text.set_text(Some(&format!(
+                    "{} tris · {} mtl · {} tex · {:.0} FPS ({:.2} ms)",
+                    report.triangle_count,
+                    report.material_count,
+                    report.texture_count,
+                    report.smoothed_fps.min(9999.0),
+                    report.render_ms,
+                )));
+                self.status_adapter_text
+                    .set_text(Some(&report.backend_label));
+            }
+            return;
+        }
+
         let res = {
             let Ok(mut st) = self.state.try_borrow_mut() else {
                 return;
@@ -4656,5 +5616,127 @@ impl RayTracingStudio {
         )));
         self.caps_text.set_text(Some(&caps));
         self.refresh_status_bar();
+    }
+}
+
+/// Zero-dependency native OS file-open dialog for `.obj` files on macOS, Linux, and Windows.
+#[cfg(not(target_os = "emscripten"))]
+fn pick_desktop_obj_file() -> Result<Option<std::path::PathBuf>, String> {
+    use std::process::Command;
+
+    #[cfg(target_os = "macos")]
+    {
+        let out = Command::new("osascript")
+            .args([
+                "-e",
+                r#"POSIX path of (choose file with prompt "Import Wavefront OBJ (.obj)" of type {"obj", "OBJ", "public.geometry-definition-format"})"#,
+            ])
+            .output()
+            .map_err(|e| format!("osascript failed: {e}"))?;
+        if !out.status.success() {
+            return Ok(None);
+        }
+        let s = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        if s.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(std::path::PathBuf::from(s)))
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let out = Command::new("zenity")
+            .args([
+                "--file-selection",
+                "--title=Import Wavefront OBJ (.obj)",
+                "--file-filter=Wavefront OBJ (*.obj) | *.obj *.OBJ",
+            ])
+            .output()
+            .or_else(|_| {
+                Command::new("kdialog")
+                    .args(["--getopenfilename", ".", "*.obj|Wavefront OBJ"])
+                    .output()
+            })
+            .map_err(|e| format!("zenity/kdialog unavailable: {e}"))?;
+        if !out.status.success() {
+            return Ok(None);
+        }
+        let s = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        if s.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(std::path::PathBuf::from(s)))
+        }
+    }
+
+    #[cfg(windows)]
+    {
+        let script = r#"Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.OpenFileDialog; $d.Filter = 'Wavefront OBJ (*.obj)|*.obj|All files (*.*)|*.*'; if ($d.ShowDialog() -eq 'OK') { Write-Output $d.FileName }"#;
+        let out = Command::new("powershell")
+            .args(["-NoProfile", "-Command", script])
+            .output()
+            .map_err(|e| format!("powershell dialog failed: {e}"))?;
+        if !out.status.success() {
+            return Ok(None);
+        }
+        let s = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        if s.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(std::path::PathBuf::from(s)))
+        }
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+    {
+        Err("No native file picker on this platform".to_owned())
+    }
+}
+
+#[cfg(target_os = "emscripten")]
+mod browser_obj_bridge {
+    use wasm_bindgen::prelude::*;
+
+    #[wasm_bindgen]
+    extern "C" {
+        #[wasm_bindgen(js_name = progpuObjOpenFilePicker)]
+        pub fn open_file_picker() -> bool;
+
+        #[wasm_bindgen(js_name = progpuObjHasPendingImport)]
+        pub fn has_pending_import() -> bool;
+
+        #[wasm_bindgen(js_name = progpuObjPendingName)]
+        pub fn pending_name() -> String;
+
+        #[wasm_bindgen(js_name = progpuObjPendingObjText)]
+        pub fn pending_obj_text() -> String;
+
+        #[wasm_bindgen(js_name = progpuObjPendingMtlCount)]
+        pub fn pending_mtl_count() -> u32;
+
+        #[wasm_bindgen(js_name = progpuObjPendingMtlName)]
+        pub fn pending_mtl_name(index: u32) -> String;
+
+        #[wasm_bindgen(js_name = progpuObjPendingMtlText)]
+        pub fn pending_mtl_text(index: u32) -> String;
+
+        #[wasm_bindgen(js_name = progpuObjPendingTexCount)]
+        pub fn pending_tex_count() -> u32;
+
+        #[wasm_bindgen(js_name = progpuObjPendingTexName)]
+        pub fn pending_tex_name(index: u32) -> String;
+
+        #[wasm_bindgen(js_name = progpuObjPendingTexWidth)]
+        pub fn pending_tex_width(index: u32) -> u32;
+
+        #[wasm_bindgen(js_name = progpuObjPendingTexHeight)]
+        pub fn pending_tex_height(index: u32) -> u32;
+
+        #[wasm_bindgen(js_name = progpuObjPendingTexRgba)]
+        pub fn pending_tex_rgba(index: u32) -> JsValue;
+
+        #[wasm_bindgen(js_name = progpuObjClearPending)]
+        pub fn clear_pending();
     }
 }

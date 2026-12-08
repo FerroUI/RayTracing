@@ -17,6 +17,12 @@ use compiled_markup::THEME_PARTS_FERROUI_THEMES_WINUI_WINUITHEME as THEME_PARTS;
 
 ferroui_base::ferro_thread_local! {
     static STUDIO: RefCell<Option<Rc<RayTracingStudio>>> = const { RefCell::new(None) };
+    static INITIAL_OBJ_PATH: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// Queue a Wavefront `.obj` file path to load automatically when the desktop Studio launches.
+pub fn set_initial_obj_path(path: Option<String>) {
+    INITIAL_OBJ_PATH.with(|slot| *slot.borrow_mut() = path);
 }
 
 #[repr(C)]
@@ -42,6 +48,13 @@ impl ApplicationImpl for App {
 
     fn on_framework_initialization_completed(this: &Self) {
         let studio = RayTracingStudio::new();
+        let initial_obj = INITIAL_OBJ_PATH.with(|slot| slot.borrow_mut().take());
+        if let Some(path) = initial_obj
+            && let Ok(scene) =
+                ferroui_obj::load_obj_file(&path, ferroui_obj::ObjLoadOptions::default())
+        {
+            studio.load_obj_scene_into_studio(scene);
+        }
         let lifetime = this.application_lifetime();
         if let Some(single) = lifetime
             .as_ref()

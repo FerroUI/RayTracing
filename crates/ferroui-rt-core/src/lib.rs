@@ -11,6 +11,9 @@ pub mod scene_doc;
 
 pub use camera::{CameraBookmark, CameraPresetView, StudioCameraRig};
 pub use materials::{LightingPreset, MaterialKind, MaterialPreset, SkyRig};
-pub use modeler::{MeshModifiers, PrimitiveSpec, Transform3D, TransformTool, build_primitive_mesh};
+pub use modeler::{
+    MeshModifiers, PrimitiveSpec, Transform3D, TransformTool, apply_mesh_modifiers,
+    build_primitive_mesh,
+};
 pub use presets::{StudioPresetScene, build_studio_preset};
-pub use scene_doc::{LightNode, NodeId, PickHit, SceneDocument, SceneNode};
+pub use scene_doc::{CustomMeshRef, LightNode, NodeId, PickHit, SceneDocument, SceneNode};

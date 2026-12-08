@@ -93,6 +93,7 @@ fn push_node(
         visible: true,
         locked,
         primitive,
+        custom_mesh: None,
         transform,
         modifiers: MeshModifiers::default(),
         material,

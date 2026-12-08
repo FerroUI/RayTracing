@@ -229,6 +229,14 @@ pub const ICON_T_END: &str = "[color=#DCE2E8]M16.5,6 L19,6 L19,18 L16.5,18 Z M6,
 pub const ICON_T_KEY: &str = "[color=#E05A5A]M12,4 L19,12 L12,20 L5,12 Z";
 pub const ICON_T_LOOP: &str = "[color=#7BB4DA]M5.5,8.0 L15.5,8.0 L15.5,5.6 L20.0,9.0 L15.5,12.4 L15.5,10.0 L7.5,10.0 L7.5,12.0 L5.5,12.0 Z M18.5,16.0 L8.5,16.0 L8.5,18.4 L4.0,15.0 L8.5,11.6 L8.5,14.0 L16.5,14.0 L16.5,12.0 L18.5,12.0 Z";
 
+// Wavefront OBJ / MTL Icons (100% filled closed paths; zero stroke=/opacity=)
+pub const ICON_OBJ_IMPORT: &str = "[color=#E8C06A]M3,6 L9.5,6 L11.5,8.5 L21,8.5 L21,19 L3,19 Z|[color=#4AC4E8]M12,10.2 L16.2,14.5 L13.4,14.5 L13.4,17.8 L10.6,17.8 L10.6,14.5 L7.8,14.5 Z";
+pub const ICON_OBJ_MESH: &str = "[color=#6CC4E8]M12,3 L20.5,7.8 L12,12.6 L3.5,7.8 Z|[color=#3C8AB8]M3.5,7.8 L12,12.6 L12,21 L3.5,16.2 Z|[color=#2A648C]M20.5,7.8 L12,12.6 L12,21 L20.5,16.2 Z|[color=#E6F4FC]M12,4.8 L17.6,7.9 L12,11.0 L6.4,7.9 Z";
+pub const ICON_OBJ_WIREFRAME: &str = "[color=#8AD8F8]M12,3 L20.5,7.8 L20.5,16.2 L12,21 L3.5,16.2 L3.5,7.8 Z M12,5.3 L5.6,9.0 L5.6,15.0 L12,18.7 L18.4,15.0 L18.4,9.0 Z|[color=#64B4DE]M11.2,4.4 L12.8,4.4 L12.8,19.6 L11.2,19.6 Z|[color=#64B4DE]M5.0,8.2 L12.4,12.4 L11.6,13.8 L4.2,9.6 Z M19.0,8.2 L19.8,9.6 L12.4,13.8 L11.6,12.4 Z";
+pub const ICON_OBJ_CURVES: &str = "[color=#F0A854]M4,18 C4,10 9,5 15,6 C18,6.5 20,9 20,12 L17.6,12 C17.6,10.2 16.4,8.6 14.6,8.3 C10.4,7.6 6.6,11.4 6.4,18 Z|[color=#52D4A8]M3.5,16.5 L7.5,16.5 L7.5,20.5 L3.5,20.5 Z M16.8,10.5 L20.8,10.5 L20.8,14.5 L16.8,14.5 Z M11.0,4.2 L15.0,4.2 L15.0,8.2 L11.0,8.2 Z";
+pub const ICON_OBJ_SEND_RT: &str = "[color=#F2B850]M12,3.5 L14.4,9.6 L20.5,12 L14.4,14.4 L12,20.5 L9.6,14.4 L3.5,12 L9.6,9.6 Z|[color=#FFF4CE]M12,8.2 L13.4,10.6 L15.8,12 L13.4,13.4 L12,15.8 L10.6,13.4 L8.2,12 L10.6,10.6 Z";
+pub const ICON_OBJ_SEND_NANITE: &str = "[color=#B088F4]M12,3 L19.5,7.5 L12,12 L4.5,7.5 Z|[color=#68C8E8]M4.5,11.5 L12,16 L19.5,11.5 L19.5,14.0 L12,18.5 L4.5,14.0 Z|[color=#64DC9C]M4.5,15.5 L12,20 L19.5,15.5 L19.5,17.8 L12,22.2 L4.5,17.8 Z";
+
 // =============================================================================
 // Renderer: Multi-layer SVG Path String -> FerroUI Viewbox(Canvas(Path...))
 // =============================================================================

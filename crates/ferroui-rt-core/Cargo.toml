@@ -8,4 +8,5 @@ license.workspace = true
 publish = false
 
 [dependencies]
+ferroui-obj = { workspace = true }
 progpu = { workspace = true }

@@ -7,7 +7,9 @@
 //! - Bottom-center Camera Name Overlay (`persp`)
 //! - Live 3D Selected-Object Transform Gizmo (`Q/W/E/R` projected from world space onto the viewport)
 
-use crate::dock_layout::{DOCK_ID_VIEWPORT_3D, DOCK_ID_VIEWPORT_NANITE, DOCK_ID_VIEWPORT_UIFX};
+use crate::dock_layout::{
+    DOCK_ID_VIEWPORT_3D, DOCK_ID_VIEWPORT_NANITE, DOCK_ID_VIEWPORT_OBJ, DOCK_ID_VIEWPORT_UIFX,
+};
 use crate::ribbon::StudioRibbonCommand;
 use ferroui_base::layout::{HorizontalAlignment, VerticalAlignment};
 use ferroui_base::media::{Color, FontWeight, Points};
@@ -242,6 +244,14 @@ impl StudioViewportChrome {
             vp_menu_action(
                 "Perspective 3D Viewport",
                 StudioRibbonCommand::FocusViewportDoc(DOCK_ID_VIEWPORT_3D.to_owned()),
+                &dispatch,
+            ),
+        );
+        add_vp_item(
+            &m_panels,
+            vp_menu_action(
+                "Wavefront OBJ (wgpu PBR)",
+                StudioRibbonCommand::FocusViewportDoc(DOCK_ID_VIEWPORT_OBJ.to_owned()),
                 &dispatch,
             ),
         );

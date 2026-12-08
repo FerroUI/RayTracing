@@ -33,6 +33,176 @@ impl NaniteScene {
             NanitePresetScene::CanyonCliffs => build_canyon_cliffs(),
         }
     }
+
+    /// Convert any loaded Wavefront [`ferroui_obj::ObjScene`] into an 8-level QEM Hierarchical
+    /// Cluster DAG Nanite scene, instanced in a `grid_dim × grid_dim` gallery (`1..=16`, scaling
+    /// arbitrary OBJ assets into multi-million virtualized triangles while preserving MTL materials).
+    pub fn from_obj_scene(obj: &ferroui_obj::ObjScene, grid_dim: u32) -> Self {
+        let cfg = NaniteBuildConfig {
+            max_lod_levels: 8,
+            clusters_per_group: 4,
+        };
+        let mut packer = ScenePacker::new();
+
+        // Build one shared Nanite Cluster DAG per OBJ submesh (each retaining its MTL color/roughness/metallic).
+        struct SubHandle {
+            handle: MeshHandle,
+            color: [f32; 3],
+            roughness: f32,
+            material_id: u32,
+        }
+
+        let mut built: Vec<SubHandle> = Vec::with_capacity(obj.submeshes.len());
+        for sub in &obj.submeshes {
+            if sub.indices.len() < 3 || sub.vertices.is_empty() {
+                continue;
+            }
+            let mut verts = Vec::with_capacity(sub.vertices.len());
+            let mut avg_vcol = [0.0_f32; 3];
+            for v in &sub.vertices {
+                verts.push(NaniteVertex {
+                    pos_u: [v.position[0], v.position[1], v.position[2], v.uv[0]],
+                    norm_v: [v.normal[0], v.normal[1], v.normal[2], v.uv[1]],
+                });
+                avg_vcol[0] += v.color[0];
+                avg_vcol[1] += v.color[1];
+                avg_vcol[2] += v.color[2];
+            }
+            let inv_v = 1.0 / sub.vertices.len().max(1) as f32;
+            avg_vcol = [
+                avg_vcol[0] * inv_v,
+                avg_vcol[1] * inv_v,
+                avg_vcol[2] * inv_v,
+            ];
+
+            let (color, roughness, material_id) =
+                if let Some(mtl) = sub.material_index.and_then(|mi| obj.materials.get(mi)) {
+                    let eff = mtl.effective_albedo(&obj.textures);
+                    let c = [
+                        (eff[0] * avg_vcol[0]).clamp(0.06, 0.98),
+                        (eff[1] * avg_vcol[1]).clamp(0.06, 0.98),
+                        (eff[2] * avg_vcol[2]).clamp(0.06, 0.98),
+                    ];
+                    let r = mtl.effective_roughness().clamp(0.08, 0.92);
+                    let mid = if mtl.effective_metallic() >= 0.45 {
+                        1
+                    } else if mtl.is_dielectric_glass() {
+                        2
+                    } else {
+                        0
+                    };
+                    (c, r, mid)
+                } else {
+                    (
+                        [
+                            (0.76 * avg_vcol[0]).clamp(0.08, 0.96),
+                            (0.76 * avg_vcol[1]).clamp(0.08, 0.96),
+                            (0.78 * avg_vcol[2]).clamp(0.08, 0.96),
+                        ],
+                        0.45,
+                        0,
+                    )
+                };
+
+            let dag_mesh = NaniteMeshBuilder::build(&sub.name, &verts, &sub.indices, cfg);
+            let handle = packer.add_mesh(&dag_mesh);
+            built.push(SubHandle {
+                handle,
+                color,
+                roughness,
+                material_id,
+            });
+        }
+
+        // Guard against an empty OBJ (e.g., polyline-only file) so Nanite always has valid buffers.
+        if built.is_empty() {
+            let (kv, ki) = generate_sculpted_torus_knot(96, 48, 2.0, 3.0);
+            let dag_mesh = NaniteMeshBuilder::build("FallbackObjProxy", &kv, &ki, cfg);
+            let handle = packer.add_mesh(&dag_mesh);
+            built.push(SubHandle {
+                handle,
+                color: [0.78, 0.68, 0.54],
+                roughness: 0.35,
+                material_id: 1,
+            });
+        }
+
+        // Clamp grid dimensions so total instances stay strictly inside MAX_INSTANCES (4096).
+        let sub_count = built.len().max(1);
+        let max_copies = (crate::types::MAX_INSTANCES as usize).saturating_sub(2) / sub_count;
+        let max_grid = (max_copies as f32).sqrt().floor().max(1.0) as u32;
+        let g = grid_dim.clamp(1, 16).min(max_grid).max(1);
+
+        let span_x = (obj.bounds_max[0] - obj.bounds_min[0]).abs().max(1.5);
+        let span_z = (obj.bounds_max[2] - obj.bounds_min[2]).abs().max(1.5);
+        let span_y = (obj.bounds_max[1] - obj.bounds_min[1]).abs().max(1.2);
+        let spacing = span_x.max(span_z) * 1.42;
+        let half_grid_extent = (g as f32 * 0.5 * spacing + spacing).max(10.0);
+
+        let (floor_v, floor_i) = generate_terrain_slab(32, half_grid_extent * 1.35, 0.0);
+        let floor_mesh = NaniteMeshBuilder::build("ObjNaniteFloor", &floor_v, &floor_i, cfg);
+        let h_floor = packer.add_mesh(&floor_mesh);
+        packer.add_instance(
+            h_floor,
+            [0.0, -0.01, 0.0],
+            0.0,
+            0.0,
+            [1.0, 1.0, 1.0],
+            [0.25, 0.27, 0.31],
+            0.56,
+            0,
+        );
+
+        let center = obj.center();
+        let half_g = (g as f32 - 1.0) * 0.5;
+        for gz in 0..g {
+            for gx in 0..g {
+                let ox = (gx as f32 - half_g) * spacing;
+                let oz = (gz as f32 - half_g) * spacing;
+                let rot_y = if g > 1 {
+                    ((gx * 3 + gz * 5) % 8) as f32 * (TAU / 8.0)
+                } else {
+                    0.0
+                };
+                for sh in &built {
+                    packer.add_instance(
+                        sh.handle,
+                        [ox - center[0], 0.0, oz - center[2]],
+                        rot_y,
+                        0.0,
+                        [1.0, 1.0, 1.0],
+                        sh.color,
+                        sh.roughness,
+                        sh.material_id,
+                    );
+                }
+            }
+        }
+
+        let cam = if g == 1 {
+            let r = obj.bounding_radius().max(1.2);
+            NaniteCamera {
+                target: [0.0, (span_y * 0.45).max(0.5), 0.0],
+                yaw: 0.42,
+                pitch: 0.28,
+                distance: (r * 2.55).clamp(2.8, 42.0),
+                fov_y_deg: 48.0,
+                near: 0.1,
+            }
+        } else {
+            let dist = (spacing * (g as f32 * 0.52).clamp(1.8, 5.2)).clamp(5.5, 58.0);
+            NaniteCamera {
+                target: [0.0, (span_y * 0.48).max(0.9), -spacing * 0.45],
+                yaw: 0.52,
+                pitch: 0.28,
+                distance: dist,
+                fov_y_deg: 52.0,
+                near: 0.15,
+            }
+        };
+
+        packer.finish(NanitePresetScene::SculptedGallery100M, cam)
+    }
 }
 
 /// Builder that packs multiple [`NaniteMesh`] assets and instances into one flat GPU [`NaniteScene`].

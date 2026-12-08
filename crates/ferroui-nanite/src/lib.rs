@@ -156,7 +156,20 @@ impl NaniteEngine {
 
     /// Switch to a different multi-million-triangle Nanite showcase scene and upload its DAG buffers.
     pub fn load_preset(&mut self, preset: NanitePresetScene) -> NaniteCamera {
-        self.scene = NaniteScene::from_preset(preset);
+        let scene = NaniteScene::from_preset(preset);
+        self.load_scene(scene)
+    }
+
+    /// Convert a loaded Wavefront [`ferroui_obj::ObjScene`] into an 8-level QEM Nanite Cluster DAG
+    /// (instanced `grid_dim × grid_dim`, e.g. `1`, `4`, `8`, or `16`) and upload it to the GPU.
+    pub fn load_obj_scene(&mut self, obj: &ferroui_obj::ObjScene, grid_dim: u32) -> NaniteCamera {
+        let scene = NaniteScene::from_obj_scene(obj, grid_dim);
+        self.load_scene(scene)
+    }
+
+    /// Upload an arbitrary pre-built [`NaniteScene`] to the active GPU / Browser / CPU backend.
+    pub fn load_scene(&mut self, scene: NaniteScene) -> NaniteCamera {
+        self.scene = scene;
         self.frozen_cull_camera = None;
         self.prev_view_proj = self.scene.default_camera.view_proj_reverse_z(800.0 / 500.0);
 
@@ -548,5 +561,32 @@ mod tests {
         let (p3, t3) = engine.render(&orbited, &cfg).expect("frame 3 frozen cull");
         assert_eq!(p3.len(), (t3.width * t3.height * 4) as usize);
         assert!(t3.rendered_triangles > 0);
+    }
+
+    #[test]
+    fn wavefront_obj_converts_to_monotonic_nanite_dag_and_renders() {
+        let obj = ferroui_obj::build_sample_obj_scene(
+            ferroui_obj::ObjSamplePreset::SculptedHighPolyNanite,
+        );
+        let scene = NaniteScene::from_obj_scene(&obj, 4); // 16 instances × 32,768 = 524K+ tris
+        assert!(
+            scene.total_virtual_triangles >= 500_000,
+            "expected 500K+ virtualized OBJ tris, got {}",
+            scene.total_virtual_triangles
+        );
+        for c in &scene.clusters {
+            assert!(c.error_data[1] > c.error_data[0]);
+            assert!(c.bounds_sphere[3] > 0.0);
+        }
+        let mut engine = NaniteEngine::new(NanitePresetScene::AncientColumnValley);
+        let cam = engine.load_obj_scene(&obj, 4);
+        let cfg = NaniteRenderConfig {
+            width: 240,
+            height: 150,
+            ..Default::default()
+        };
+        let (px, tel) = engine.render(&cam, &cfg).expect("OBJ Nanite render");
+        assert_eq!(px.len(), (tel.width * tel.height * 4) as usize);
+        assert!(tel.rendered_triangles > 0);
     }
 }
