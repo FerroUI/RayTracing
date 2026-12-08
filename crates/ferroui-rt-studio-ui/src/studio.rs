@@ -2204,12 +2204,22 @@ impl RayTracingStudio {
         if obj_text.is_empty() {
             return;
         }
-        let scene = ferroui_obj::parse_obj_str(
+        let scene = match ferroui_obj::parse_obj_str(
             &name,
             &obj_text,
             Some(&resolver),
             ObjLoadOptions::default(),
-        );
+        ) {
+            Ok(s) => s,
+            Err(err) => {
+                self.cmd_result_lbl
+                    .set_foreground(Some(brush(STUDIO_AXIS_X)));
+                self.cmd_result_lbl.set_text(Some(&format!(
+                    "// Error parsing browser OBJ '{name}': {err}"
+                )));
+                return;
+            }
+        };
         let (tris, subs, mats, texs) = (
             scene.stats.triangle_count,
             scene.submeshes.len(),
@@ -5276,15 +5286,17 @@ impl RayTracingStudio {
                 if st.nanite_auto_orbit {
                     st.nanite_camera.orbit(1.8, 0.0);
                 }
-                let moving = st.nanite_auto_orbit
+                // On Browser WebGPU keep ticking to harvest async readback frames cleanly
+                #[cfg(target_os = "emscripten")]
+                let keep_alive = {
+                    let _ = need_init;
+                    true
+                };
+                #[cfg(not(target_os = "emscripten"))]
+                let keep_alive = st.nanite_auto_orbit
                     || st.nanite_drag_action != DragAction::None
                     || need_init
                     || st.nanite_last_telemetry.is_none();
-                // On Browser WebGPU keep ticking to harvest async readback frames cleanly
-                #[cfg(target_os = "emscripten")]
-                let keep_alive = true;
-                #[cfg(not(target_os = "emscripten"))]
-                let keep_alive = moving;
                 (keep_alive, false, None)
             } else if is_obj {
                 let need_init = st.obj_renderer.is_none();
