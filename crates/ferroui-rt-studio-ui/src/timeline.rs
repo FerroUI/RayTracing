@@ -27,8 +27,8 @@ use ferroui_theme_studio::icons::{
 use ferroui_theme_studio::tokens::{
     STUDIO_ACCENT, STUDIO_ACCENT_BRIGHT, STUDIO_BORDER_CONTROL, STUDIO_BORDER_STRONG,
     STUDIO_BTN_IDLE, STUDIO_CHROME_BG, STUDIO_CHROME_DIM, STUDIO_INPUT_BG, STUDIO_KEYED,
-    STUDIO_LIVE_GREEN, STUDIO_PANEL_ALT, STUDIO_TEXT_BRIGHT, STUDIO_TEXT_MUTED,
-    STUDIO_TEXT_PRIMARY, STUDIO_TEXT_SECONDARY, brush,
+    STUDIO_LIVE_GREEN, STUDIO_PANEL_ALT, STUDIO_TEXT_BRIGHT, STUDIO_TEXT_PRIMARY,
+    STUDIO_TEXT_SECONDARY, brush,
 };
 use ferroui_theme_studio::widgets::{
     h_strip, icon_button, icon_toggle_button, label, mono_label, numeric_well,
@@ -126,11 +126,11 @@ impl StudioTimelineBar {
         Grid::set_column(&frame_well, 1);
         time_grid.children().add(frame_well);
 
-        // Transport vector icon cluster
+        // Transport vector icon cluster (uniform 22x22 height across all transport keys)
         let transport = h_strip(2.0);
         let rewind_btn = icon_button(ICON_T_REWIND, 13.0, 22.0, "Jump to Start Frame (1)");
         let step_back_btn = icon_button(ICON_T_STEP_BACK, 13.0, 22.0, "Step Back 1 Frame");
-        let play_btn = icon_button(ICON_T_PLAY, 14.0, 24.0, "Play / Stop Real-Time RT");
+        let play_btn = icon_button(ICON_T_PLAY, 13.0, 22.0, "Play / Stop Real-Time RT");
         let step_fwd_btn = icon_button(ICON_T_STEP_FWD, 13.0, 22.0, "Step Forward 1 Frame");
         let end_btn = icon_button(ICON_T_END, 13.0, 22.0, "Jump to End Frame (120)");
         let key_btn = icon_button(ICON_T_KEY, 13.0, 22.0, "Set Keyframe at Current Frame");
@@ -185,7 +185,7 @@ impl StudioTimelineBar {
         let pill_lbl = mono_label(
             "1.00  —  Playback Range (120 frames)  —  120.00",
             9.5,
-            STUDIO_TEXT_MUTED,
+            STUDIO_TEXT_SECONDARY,
         );
         pill_lbl.set_horizontal_alignment(HorizontalAlignment::Center);
         range_pill.set_child(Some(pill_lbl.upcast::<Control>()));

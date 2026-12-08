@@ -31,8 +31,8 @@ use tokens::{
     STUDIO_ACCENT_SUBTLE, STUDIO_BORDER_CONTROL, STUDIO_BORDER_STRONG, STUDIO_BORDER_SUBTLE,
     STUDIO_BTN_DISABLED, STUDIO_BTN_HOVER, STUDIO_BTN_IDLE, STUDIO_BTN_PRESSED, STUDIO_CHROME_BG,
     STUDIO_CHROME_DIM, STUDIO_DANGER, STUDIO_HEADER_BG, STUDIO_INPUT_ACTIVE_BG, STUDIO_INPUT_BG,
-    STUDIO_PANEL_ALT, STUDIO_PANEL_BG, STUDIO_TEXT_BRIGHT, STUDIO_TEXT_MUTED, STUDIO_TEXT_PRIMARY,
-    STUDIO_TEXT_SECONDARY, STUDIO_VIEWPORT_BG,
+    STUDIO_MENU_BG, STUDIO_MENU_SEP, STUDIO_PANEL_ALT, STUDIO_PANEL_BG, STUDIO_TEXT_BRIGHT,
+    STUDIO_TEXT_MUTED, STUDIO_TEXT_PRIMARY, STUDIO_TEXT_SECONDARY, STUDIO_VIEWPORT_BG,
 };
 
 /// Construct the custom steel-blue workstation palette for `FerroRibbon`.
@@ -243,6 +243,19 @@ fn apply_winui3_studio_tokens(d: &ResourceDictionary) {
     set_brush(d, "TextControlBorderBrushFocused", STUDIO_ACCENT);
     set_brush(d, "TextControlForeground", STUDIO_TEXT_BRIGHT);
 
+    // Unified compact 3D workstation typography & control density (eliminates 14px WinUI defaults)
+    set_f64(d, "ControlContentThemeFontSize", 11.5);
+    set_f64(d, "ContentControlFontSize", 11.5);
+    set_f64(d, "TextControlThemeMinHeight", 22.0);
+    set_thickness(
+        d,
+        "TextControlThemePadding",
+        Thickness::new(6.0, 2.0, 6.0, 2.0),
+    );
+    set_brush(d, "ButtonForegroundPointerOver", STUDIO_TEXT_BRIGHT);
+    set_brush(d, "ButtonForegroundPressed", STUDIO_TEXT_BRIGHT);
+    set_brush(d, "ButtonForegroundDisabled", STUDIO_TEXT_MUTED);
+
     set_brush(d, "SliderTrackFill", STUDIO_INPUT_BG);
     set_brush(d, "SliderTrackFillPointerOver", STUDIO_INPUT_BG);
     set_brush(d, "SliderTrackFillPressed", STUDIO_INPUT_BG);
@@ -253,6 +266,13 @@ fn apply_winui3_studio_tokens(d: &ResourceDictionary) {
     set_brush(d, "SliderThumbBackgroundPointerOver", STUDIO_ACCENT_LIGHT);
     set_brush(d, "SliderThumbBackgroundPressed", STUDIO_ACCENT_BRIGHT);
     set_brush(d, "SliderOuterThumbBackground", STUDIO_BTN_HOVER);
+    // Precision DCC slider geometry (replaces oversized WinUI touch thumbs)
+    set_f64(d, "SliderHorizontalHeight", 20.0);
+    set_f64(d, "SliderHorizontalThumbWidth", 12.0);
+    set_f64(d, "SliderHorizontalThumbHeight", 12.0);
+    set_f64(d, "SliderInnerThumbWidth", 7.0);
+    set_f64(d, "SliderInnerThumbHeight", 7.0);
+    set_f64(d, "SliderTrackThemeHeight", 3.0);
 
     set_brush(d, "CheckBoxCheckBackgroundFillChecked", STUDIO_ACCENT);
     set_brush(
@@ -272,26 +292,79 @@ fn apply_winui3_studio_tokens(d: &ResourceDictionary) {
         STUDIO_BORDER_CONTROL,
     );
 
-    // Menu Bar & MenuFlyout dark DCC chrome (compact 24px DCC menu bars)
+    // Menu Bar & MenuFlyout dark DCC chrome (matte opaque #2E2E2E popups + crisp hairlines)
     set_f64(d, "MenuBarHeight", 24.0);
-    set_brush(d, "MenuBarBackground", STUDIO_CHROME_BG);
+    set_f64(d, "FlyoutThemeMinWidth", 168.0);
+    set_brush(d, "AcrylicBackgroundFillColorDefaultBrush", STUDIO_MENU_BG);
+    set_brush(d, "MenuBarBackground", STUDIO_CHROME_DIM);
     set_brush(d, "MenuBarItemForeground", STUDIO_TEXT_PRIMARY);
     set_brush(d, "MenuBarItemBackgroundPointerOver", STUDIO_ACCENT);
     set_brush(d, "MenuBarItemBackgroundPressed", STUDIO_ACCENT_DARK);
     set_brush(d, "MenuBarItemBackgroundSelected", STUDIO_ACCENT);
-    set_thickness(d, "MenuBarItemMargin", Thickness::new(1.0, 1.0, 1.0, 1.0));
-    set_thickness(d, "MenuBarItemPadding", Thickness::new(7.0, 1.0, 7.0, 1.0));
+    set_brush(d, "MenuBarItemBorderBrushPointerOver", STUDIO_ACCENT);
+    set_brush(d, "MenuBarItemBorderBrushPressed", STUDIO_ACCENT_DARK);
+    set_brush(d, "MenuBarItemBorderBrushSelected", STUDIO_ACCENT);
+    set_thickness(d, "MenuBarItemMargin", Thickness::new(1.0, 0.0, 1.0, 0.0));
+    set_thickness(d, "MenuBarItemPadding", Thickness::new(6.0, 1.0, 6.0, 1.0));
     set_thickness(
         d,
         "MenuBarItemButtonPadding",
-        Thickness::new(7.0, 2.0, 7.0, 2.0),
+        Thickness::new(7.0, 1.0, 7.0, 1.0),
     );
-    set_brush(d, "MenuFlyoutPresenterBackground", STUDIO_CHROME_BG);
+    set_brush(d, "MenuFlyoutPresenterBackground", STUDIO_MENU_BG);
     set_brush(d, "MenuFlyoutPresenterBorderBrush", STUDIO_BORDER_STRONG);
     set_brush(d, "MenuFlyoutItemBackgroundPointerOver", STUDIO_ACCENT);
-    set_brush(d, "MenuFlyoutItemForeground", STUDIO_TEXT_BRIGHT);
+    set_brush(d, "MenuFlyoutItemBackgroundPressed", STUDIO_ACCENT_DARK);
+    set_brush(d, "MenuFlyoutItemForeground", STUDIO_TEXT_PRIMARY);
     set_brush(d, "MenuFlyoutItemForegroundPointerOver", STUDIO_TEXT_BRIGHT);
-    set_brush(d, "MenuFlyoutSeparatorBackground", STUDIO_BORDER_STRONG);
+    set_brush(d, "MenuFlyoutItemForegroundPressed", STUDIO_TEXT_BRIGHT);
+    set_brush(d, "MenuFlyoutSubItemBackgroundPointerOver", STUDIO_ACCENT);
+    set_brush(d, "MenuFlyoutSubItemBackgroundPressed", STUDIO_ACCENT_DARK);
+    set_brush(
+        d,
+        "MenuFlyoutSubItemBackgroundSubMenuOpened",
+        STUDIO_ACCENT_SUBTLE,
+    );
+    set_brush(d, "MenuFlyoutSubItemForeground", STUDIO_TEXT_PRIMARY);
+    set_brush(
+        d,
+        "MenuFlyoutSubItemForegroundPointerOver",
+        STUDIO_TEXT_BRIGHT,
+    );
+    set_brush(d, "MenuFlyoutSubItemForegroundPressed", STUDIO_TEXT_BRIGHT);
+    set_brush(
+        d,
+        "MenuFlyoutSubItemForegroundSubMenuOpened",
+        STUDIO_TEXT_BRIGHT,
+    );
+    set_brush(d, "MenuFlyoutSubItemChevron", STUDIO_TEXT_SECONDARY);
+    set_brush(d, "MenuFlyoutSubItemChevronPointerOver", STUDIO_TEXT_BRIGHT);
+    set_brush(
+        d,
+        "MenuFlyoutSubItemChevronSubMenuOpened",
+        STUDIO_TEXT_BRIGHT,
+    );
+    set_brush(
+        d,
+        "MenuFlyoutItemKeyboardAcceleratorTextForeground",
+        STUDIO_TEXT_SECONDARY,
+    );
+    set_brush(
+        d,
+        "MenuFlyoutItemKeyboardAcceleratorTextForegroundPointerOver",
+        STUDIO_TEXT_BRIGHT,
+    );
+    set_brush(
+        d,
+        "ToggleMenuFlyoutItemKeyboardAcceleratorTextForeground",
+        STUDIO_TEXT_SECONDARY,
+    );
+    set_brush(
+        d,
+        "ToggleMenuFlyoutItemKeyboardAcceleratorTextForegroundPointerOver",
+        STUDIO_TEXT_BRIGHT,
+    );
+    set_brush(d, "MenuFlyoutSeparatorBackground", STUDIO_MENU_SEP);
 
     // Compact DCC ComboBox (22px height, recessed #2B2B2B surface)
     set_f64(d, "ComboBoxMinHeight", 22.0);
@@ -302,7 +375,7 @@ fn apply_winui3_studio_tokens(d: &ResourceDictionary) {
     set_brush(d, "ComboBoxBorderBrush", STUDIO_BORDER_STRONG);
     set_brush(d, "ComboBoxBorderBrushPointerOver", STUDIO_BORDER_CONTROL);
     set_brush(d, "ComboBoxForeground", STUDIO_TEXT_BRIGHT);
-    set_brush(d, "ComboBoxDropDownBackground", STUDIO_CHROME_BG);
+    set_brush(d, "ComboBoxDropDownBackground", STUDIO_MENU_BG);
     set_brush(d, "ComboBoxDropDownBorderBrush", STUDIO_BORDER_STRONG);
     set_brush(d, "ComboBoxDropDownGlyphForeground", STUDIO_TEXT_PRIMARY);
 
@@ -398,18 +471,18 @@ fn apply_dock_studio_tokens(d: &ResourceDictionary) {
         STUDIO_BTN_PRESSED,
     );
 
-    set_f64(d, "DockFontSizeNormal", 11.5);
+    set_f64(d, "DockFontSizeNormal", 11.0);
     set_f64(d, "DockCornerRadiusSmall", 0.0);
-    set_f64(d, "DockHeaderHeight", 22.0);
-    set_f64(d, "DockTabHeight", 24.0);
-    set_f64(d, "DockTabItemMinHeight", 22.0);
-    set_f64(d, "DockDocumentTabItemMinHeight", 22.0);
-    set_f64(d, "DockTabHorizontalPadding", 8.0);
+    set_f64(d, "DockHeaderHeight", 21.0);
+    set_f64(d, "DockTabHeight", 23.0);
+    set_f64(d, "DockTabItemMinHeight", 21.0);
+    set_f64(d, "DockDocumentTabItemMinHeight", 21.0);
+    set_f64(d, "DockTabHorizontalPadding", 9.0);
     set_corner(d, "DockDocumentTabItemCornerRadius", 0.0);
     set_thickness(
         d,
         "DockDocumentTabItemPadding",
-        Thickness::new(8.0, 2.0, 8.0, 2.0),
+        Thickness::new(9.0, 2.0, 9.0, 2.0),
     );
 }
 

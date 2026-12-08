@@ -10,7 +10,8 @@ use ferroui_base::media::{Color, FontWeight, TextWrapping};
 use ferroui_base::{BoxedValue, CornerRadius, Ref, Thickness};
 use ferroui_controls::primitives::ToggleButton;
 use ferroui_controls::{
-    Border, Button, ComboBox, ComboBoxItem, Control, Slider, StackPanel, TextBlock, ToolTip,
+    Border, Button, CheckBox, ComboBox, ComboBoxItem, Control, Slider, StackPanel, TextBlock,
+    ToolTip,
 };
 use std::rc::Rc;
 
@@ -46,7 +47,7 @@ pub fn mono_label(s: &str, size: f64, color: Color) -> Ref<TextBlock> {
 pub fn studio_button(text: &str) -> Ref<Button> {
     let btn = Button::new();
     btn.set_content(Some(boxed_text(text)));
-    btn.set_padding(Thickness::new(7.0, 3.0, 7.0, 3.0));
+    btn.set_padding(Thickness::new(6.0, 2.5, 6.0, 2.5));
     btn.set_corner_radius(CornerRadius::uniform(2.0));
     btn.set_font_size(11.0);
     btn.set_background(Some(brush(STUDIO_BTN_IDLE)));
@@ -54,6 +55,18 @@ pub fn studio_button(text: &str) -> Ref<Button> {
     btn.set_border_brush(Some(brush(STUDIO_BORDER_STRONG)));
     btn.set_border_thickness(Thickness::uniform(1.0));
     btn
+}
+
+/// Compact DCC dark-slate `CheckBox` harmonized with `11.0px` property typography.
+pub fn studio_checkbox(text: &str, checked: bool) -> Ref<CheckBox> {
+    let cb = CheckBox::new();
+    cb.set_content(Some(boxed_text(text)));
+    cb.set_font_size(11.0);
+    cb.set_min_height(20.0);
+    cb.set_padding(Thickness::new(6.0, 0.0, 0.0, 0.0));
+    cb.set_vertical_alignment(VerticalAlignment::Center);
+    cb.set_is_checked(Some(checked));
+    cb
 }
 
 /// Square left Tool Box icon button (30x28).
@@ -214,17 +227,19 @@ pub fn studio_frame_layout(title: &str, body: &Control) -> Ref<Border> {
     outer
 }
 
-/// Recessed `#2B2B2B` numeric channel pill readout.
+/// Recessed `#292929` numeric channel pill readout.
 pub fn numeric_well(initial: &str, width: f64) -> (Ref<Border>, Ref<TextBlock>) {
-    let tb = mono_label(initial, 11.0, STUDIO_TEXT_PRIMARY);
+    let tb = mono_label(initial, 10.5, STUDIO_TEXT_PRIMARY);
     tb.set_horizontal_alignment(HorizontalAlignment::Right);
     let well = Border::new();
     well.set_width(width);
+    well.set_min_height(20.0);
     well.set_background(Some(brush(STUDIO_INPUT_BG)));
     well.set_border_brush(Some(brush(STUDIO_BORDER_STRONG)));
     well.set_border_thickness(Thickness::uniform(1.0));
     well.set_corner_radius(CornerRadius::uniform(2.0));
-    well.set_padding(Thickness::new(5.0, 2.0, 5.0, 2.0));
+    well.set_padding(Thickness::new(5.0, 1.5, 5.0, 1.5));
+    well.set_vertical_alignment(VerticalAlignment::Center);
     well.set_child(Some(tb.clone().upcast::<Control>()));
     (well, tb)
 }

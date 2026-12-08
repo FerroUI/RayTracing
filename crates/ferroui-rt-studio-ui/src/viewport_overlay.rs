@@ -10,15 +10,20 @@
 use crate::dock_layout::{
     DOCK_ID_VIEWPORT_3D, DOCK_ID_VIEWPORT_NANITE, DOCK_ID_VIEWPORT_OBJ, DOCK_ID_VIEWPORT_UIFX,
 };
+use crate::menu_status::{
+    add_menu_item, add_menu_sep, create_studio_menu, menu_bar_item, menu_check_item,
+    menu_leaf_item, menu_radio_item,
+};
 use crate::ribbon::StudioRibbonCommand;
+use ferroui_base::input::{Key, KeyGesture};
 use ferroui_base::layout::{HorizontalAlignment, VerticalAlignment};
 use ferroui_base::media::{Color, FontWeight, Points};
 use ferroui_base::{CornerRadius, Point, Ref, Thickness};
 use ferroui_controls::primitives::ToggleButton;
 use ferroui_controls::shapes::{Ellipse, Line, Polygon, Rectangle};
 use ferroui_controls::{
-    Border, Button, Canvas, ColumnDefinition, Control, Grid, GridLength, Menu, MenuItem, Separator,
-    StackPanel, TextBlock,
+    Border, Button, Canvas, ColumnDefinition, Control, Grid, GridLength, MenuItem, StackPanel,
+    TextBlock,
 };
 use ferroui_rt_core::{CameraPresetView, LightingPreset, StudioCameraRig, TransformTool};
 use ferroui_theme_studio::icons::{
@@ -27,46 +32,15 @@ use ferroui_theme_studio::icons::{
 };
 use ferroui_theme_studio::tokens::{
     STUDIO_ACCENT, STUDIO_AXIS_X, STUDIO_AXIS_Y, STUDIO_AXIS_Z, STUDIO_BORDER_STRONG,
-    STUDIO_BTN_IDLE, STUDIO_CHROME_BG, STUDIO_CHROME_DIM, STUDIO_PANEL_ALT, STUDIO_TEXT_BRIGHT,
-    STUDIO_TEXT_PRIMARY, STUDIO_TEXT_SECONDARY, brush,
+    STUDIO_CHROME_BG, STUDIO_CHROME_DIM, STUDIO_PANEL_ALT, STUDIO_TEXT_BRIGHT, STUDIO_TEXT_PRIMARY,
+    STUDIO_TEXT_SECONDARY, brush,
 };
 use ferroui_theme_studio::widgets::{
-    boxed_text, h_strip, icon_button, icon_toggle_button, label, mono_label, studio_button,
-    v_divider,
+    h_strip, icon_button, icon_toggle_button, label, mono_label, studio_button, v_divider,
 };
 use progpu::ray_tracing::RayTracingBackendPreference;
 use std::cell::Cell;
 use std::rc::Rc;
-
-fn vp_menu_root(title: &str) -> Ref<MenuItem> {
-    let item = MenuItem::new();
-    item.set_header(Some(boxed_text(title)));
-    item.set_font_size(11.0);
-    item.set_margin(Thickness::new(1.0, 0.0, 1.0, 0.0));
-    item.set_padding(Thickness::new(4.0, 1.0, 4.0, 1.0));
-    item
-}
-
-fn vp_menu_action(
-    header: &str,
-    cmd: StudioRibbonCommand,
-    dispatch: &Rc<dyn Fn(StudioRibbonCommand)>,
-) -> Ref<MenuItem> {
-    let item = MenuItem::new();
-    item.set_header(Some(boxed_text(header)));
-    item.set_font_size(11.0);
-    let cb = dispatch.clone();
-    item.click(move |_, _| cb(cmd.clone()));
-    item
-}
-
-fn add_vp_item(parent: &Ref<MenuItem>, child: Ref<MenuItem>) {
-    parent.items().add(Some(Control::boxed(child)));
-}
-
-fn add_vp_sep(parent: &Ref<MenuItem>) {
-    parent.items().add(Some(Control::boxed(Separator::new())));
-}
 
 /// Complete Viewport header (Panel Menu Bar + Icon Toolbar) and live 3D Canvas overlay layer.
 pub struct StudioViewportChrome {
@@ -81,6 +55,16 @@ pub struct StudioViewportChrome {
     pub turntable_toggle: Ref<ToggleButton>,
     pub cam_lens_badge: Ref<TextBlock>,
     pub cam_pill_buttons: Vec<(CameraPresetView, Ref<Button>)>,
+
+    // Synced Viewport panel menu items
+    mi_qualities: Vec<(u8, Ref<MenuItem>)>,
+    mi_shadows: Ref<MenuItem>,
+    mi_refl: Ref<MenuItem>,
+    mi_ao: Ref<MenuItem>,
+    mi_hud: Ref<MenuItem>,
+    mi_gizmo: Ref<MenuItem>,
+    mi_axes: Ref<MenuItem>,
+    mi_tiers: Vec<(RayTracingBackendPreference, Ref<MenuItem>)>,
 
     // HUD & Overlays
     hud_box: Ref<Border>,
@@ -97,125 +81,152 @@ pub struct StudioViewportChrome {
 impl StudioViewportChrome {
     pub fn new(dispatch: Rc<dyn Fn(StudioRibbonCommand)>) -> Self {
         let syncing = Rc::new(Cell::new(false));
+        let fs = 11.0;
 
         // =====================================================================
         // 1. VIEWPORT PANEL MENU BAR (`View | Shading | Lighting | Show | Renderer | Panels`)
         // =====================================================================
-        let vp_menu = Menu::new();
-        vp_menu.set_background(Some(brush(STUDIO_CHROME_DIM)));
-        vp_menu.set_font_size(11.0);
-        vp_menu.set_min_height(26.0);
+        let vp_menu = create_studio_menu(22.0, fs);
 
-        let m_view = vp_menu_root("View");
+        let m_view = menu_bar_item("View", fs);
         for v in CameraPresetView::ALL {
-            add_vp_item(
+            add_menu_item(
                 &m_view,
-                vp_menu_action(
+                menu_leaf_item(
                     &format!("Camera: {}", v.label()),
+                    None,
+                    fs,
                     StudioRibbonCommand::ApplyCameraView(v),
                     &dispatch,
                 ),
             );
         }
-        add_vp_sep(&m_view);
-        add_vp_item(
+        add_menu_sep(&m_view);
+        add_menu_item(
             &m_view,
-            vp_menu_action(
-                "Frame Selected  (F)",
+            menu_leaf_item(
+                "Frame Selected",
+                Some(KeyGesture::from_key(Key::F)),
+                fs,
                 StudioRibbonCommand::FrameSelected,
                 &dispatch,
             ),
         );
-        add_vp_item(
+        add_menu_item(
             &m_view,
-            vp_menu_action("Frame All  (A)", StudioRibbonCommand::FrameAll, &dispatch),
+            menu_leaf_item(
+                "Frame All",
+                Some(KeyGesture::from_key(Key::A)),
+                fs,
+                StudioRibbonCommand::FrameAll,
+                &dispatch,
+            ),
         );
-        add_vp_item(
+        add_menu_item(
             &m_view,
-            vp_menu_action(
+            menu_leaf_item(
                 "Default Home View",
+                None,
+                fs,
                 StudioRibbonCommand::ResetCamera,
                 &dispatch,
             ),
         );
 
-        let m_shading = vp_menu_root("Shading");
-        for (lbl, q) in [
-            ("4 — Draft Path Trace", 4),
-            ("5 — Smooth Shaded", 5),
-            ("6 — PBR Reflections", 6),
-            ("7 — Full Global Illumination", 7),
+        let m_shading = menu_bar_item("Shading", fs);
+        let mut mi_qualities = Vec::new();
+        for (lbl, key, q) in [
+            ("Draft Path Trace", Key::D4, 4u8),
+            ("Smooth Shaded", Key::D5, 5u8),
+            ("PBR Reflections", Key::D6, 6u8),
+            ("Full Global Illumination", Key::D7, 7u8),
         ] {
-            add_vp_item(
-                &m_shading,
-                vp_menu_action(lbl, StudioRibbonCommand::SetDisplayQuality(q), &dispatch),
+            let mi = menu_radio_item(
+                lbl,
+                "vp_display_quality",
+                q == 6,
+                Some(KeyGesture::from_key(key)),
+                fs,
+                StudioRibbonCommand::SetDisplayQuality(q),
+                &dispatch,
             );
+            add_menu_item(&m_shading, mi.clone());
+            mi_qualities.push((q, mi));
         }
 
-        let m_lighting = vp_menu_root("Lighting");
-        add_vp_item(
-            &m_lighting,
-            vp_menu_action(
-                "Toggle Soft Shadows",
-                StudioRibbonCommand::ToggleShadows,
-                &dispatch,
-            ),
+        let m_lighting = menu_bar_item("Lighting", fs);
+        let mi_shadows = menu_check_item(
+            "Soft Shadows",
+            true,
+            None,
+            fs,
+            StudioRibbonCommand::ToggleShadows,
+            &dispatch,
         );
-        add_vp_item(
-            &m_lighting,
-            vp_menu_action(
-                "Toggle Specular Reflections",
-                StudioRibbonCommand::ToggleReflections,
-                &dispatch,
-            ),
+        let mi_refl = menu_check_item(
+            "Specular Reflections",
+            true,
+            None,
+            fs,
+            StudioRibbonCommand::ToggleReflections,
+            &dispatch,
         );
-        add_vp_item(
-            &m_lighting,
-            vp_menu_action(
-                "Toggle Ambient Occlusion / GI",
-                StudioRibbonCommand::ToggleAo,
-                &dispatch,
-            ),
+        let mi_ao = menu_check_item(
+            "Ambient Occlusion / GI",
+            true,
+            None,
+            fs,
+            StudioRibbonCommand::ToggleAo,
+            &dispatch,
         );
-        add_vp_sep(&m_lighting);
+        add_menu_item(&m_lighting, mi_shadows.clone());
+        add_menu_item(&m_lighting, mi_refl.clone());
+        add_menu_item(&m_lighting, mi_ao.clone());
+        add_menu_sep(&m_lighting);
         for rig in LightingPreset::ALL {
-            add_vp_item(
+            add_menu_item(
                 &m_lighting,
-                vp_menu_action(
+                menu_leaf_item(
                     rig.label(),
+                    None,
+                    fs,
                     StudioRibbonCommand::ApplyLighting(rig),
                     &dispatch,
                 ),
             );
         }
 
-        let m_show = vp_menu_root("Show");
-        add_vp_item(
-            &m_show,
-            vp_menu_action(
-                "Poly / RT Heads-Up Display",
-                StudioRibbonCommand::ToggleViewportHud,
-                &dispatch,
-            ),
+        let m_show = menu_bar_item("Show", fs);
+        let mi_hud = menu_check_item(
+            "Poly / RT Heads-Up Display",
+            true,
+            None,
+            fs,
+            StudioRibbonCommand::ToggleViewportHud,
+            &dispatch,
         );
-        add_vp_item(
-            &m_show,
-            vp_menu_action(
-                "3D Transform Manipulator Gizmo",
-                StudioRibbonCommand::ToggleViewportGizmo,
-                &dispatch,
-            ),
+        let mi_gizmo = menu_check_item(
+            "3D Transform Manipulator Gizmo",
+            true,
+            None,
+            fs,
+            StudioRibbonCommand::ToggleViewportGizmo,
+            &dispatch,
         );
-        add_vp_item(
-            &m_show,
-            vp_menu_action(
-                "3D Orientation Axis Triad",
-                StudioRibbonCommand::ToggleViewportAxes,
-                &dispatch,
-            ),
+        let mi_axes = menu_check_item(
+            "3D Orientation Axis Triad",
+            true,
+            None,
+            fs,
+            StudioRibbonCommand::ToggleViewportAxes,
+            &dispatch,
         );
+        add_menu_item(&m_show, mi_hud.clone());
+        add_menu_item(&m_show, mi_gizmo.clone());
+        add_menu_item(&m_show, mi_axes.clone());
 
-        let m_renderer = vp_menu_root("Renderer");
+        let m_renderer = menu_bar_item("Renderer", fs);
+        let mut mi_tiers = Vec::new();
         for (lbl, pref) in [
             ("ProGPU Auto Best", RayTracingBackendPreference::Auto),
             (
@@ -232,41 +243,56 @@ impl StudioViewportChrome {
             ),
             ("CPU Reference", RayTracingBackendPreference::CpuReference),
         ] {
-            add_vp_item(
-                &m_renderer,
-                vp_menu_action(lbl, StudioRibbonCommand::SetTier(pref), &dispatch),
+            let mi = menu_radio_item(
+                lbl,
+                "vp_rt_tier",
+                pref == RayTracingBackendPreference::Auto,
+                None,
+                fs,
+                StudioRibbonCommand::SetTier(pref),
+                &dispatch,
             );
+            add_menu_item(&m_renderer, mi.clone());
+            mi_tiers.push((pref, mi));
         }
 
-        let m_panels = vp_menu_root("Panels");
-        add_vp_item(
+        let m_panels = menu_bar_item("Panels", fs);
+        add_menu_item(
             &m_panels,
-            vp_menu_action(
+            menu_leaf_item(
                 "Perspective 3D Viewport",
+                None,
+                fs,
                 StudioRibbonCommand::FocusViewportDoc(DOCK_ID_VIEWPORT_3D.to_owned()),
                 &dispatch,
             ),
         );
-        add_vp_item(
+        add_menu_item(
             &m_panels,
-            vp_menu_action(
+            menu_leaf_item(
                 "Wavefront OBJ (wgpu PBR)",
+                None,
+                fs,
                 StudioRibbonCommand::FocusViewportDoc(DOCK_ID_VIEWPORT_OBJ.to_owned()),
                 &dispatch,
             ),
         );
-        add_vp_item(
+        add_menu_item(
             &m_panels,
-            vp_menu_action(
+            menu_leaf_item(
                 "Nanite 100M+ Virtual Geometry",
+                None,
+                fs,
                 StudioRibbonCommand::FocusViewportDoc(DOCK_ID_VIEWPORT_NANITE.to_owned()),
                 &dispatch,
             ),
         );
-        add_vp_item(
+        add_menu_item(
             &m_panels,
-            vp_menu_action(
+            menu_leaf_item(
                 "UI Ray-Traced Effects Lab",
+                None,
+                fs,
                 StudioRibbonCommand::FocusViewportDoc(DOCK_ID_VIEWPORT_UIFX.to_owned()),
                 &dispatch,
             ),
@@ -451,23 +477,25 @@ impl StudioViewportChrome {
         let hud_box = Border::new();
         hud_box.set_horizontal_alignment(HorizontalAlignment::Left);
         hud_box.set_vertical_alignment(VerticalAlignment::Top);
-        hud_box.set_margin(Thickness::new(8.0, 8.0, 0.0, 0.0));
+        hud_box.set_margin(Thickness::new(8.0, 7.0, 0.0, 0.0));
         hud_box.set_padding(Thickness::new(7.0, 4.0, 7.0, 4.0));
-        hud_box.set_corner_radius(CornerRadius::uniform(3.0));
-        hud_box.set_background(Some(brush(Color::from_argb(0xA8, 0x1A, 0x1D, 0x22))));
-        hud_box.set_border_brush(Some(brush(Color::from_argb(0x70, 0x52, 0x85, 0xA6))));
+        hud_box.set_corner_radius(CornerRadius::uniform(2.0));
+        hud_box.set_background(Some(brush(Color::from_argb(0xB0, 0x18, 0x1B, 0x20))));
+        hud_box.set_border_brush(Some(brush(Color::from_argb(0x66, 0x52, 0x85, 0xA6))));
         hud_box.set_border_thickness(Thickness::uniform(1.0));
         hud_box.set_is_hit_test_visible(false);
         hud_box.set_child(Some(hud_stack.upcast::<Control>()));
         overlay_root.children().add(hud_box.clone());
 
-        // Top-right Clickable Camera Orientation Pill (`persp | top | front | side`)
+        // Top-right Clickable Camera Orientation Pill (`Persp | Front | Right | Top | Back | Iso`)
         let cam_pill_strip = h_strip(2.0);
         let mut cam_pill_buttons = Vec::new();
         for v in CameraPresetView::ALL {
             let b = studio_button(v.label());
             b.set_padding(Thickness::new(5.0, 1.0, 5.0, 1.0));
             b.set_font_size(9.5);
+            b.set_border_thickness(Thickness::uniform(0.0));
+            b.set_background(Some(brush(Color::from_argb(0x00, 0x00, 0x00, 0x00))));
             let cb = dispatch.clone();
             b.click(move |_, _| cb(StudioRibbonCommand::ApplyCameraView(v)));
             cam_pill_strip.children().add(b.clone());
@@ -476,11 +504,11 @@ impl StudioViewportChrome {
         let cam_pill_box = Border::new();
         cam_pill_box.set_horizontal_alignment(HorizontalAlignment::Right);
         cam_pill_box.set_vertical_alignment(VerticalAlignment::Top);
-        cam_pill_box.set_margin(Thickness::new(0.0, 8.0, 8.0, 0.0));
-        cam_pill_box.set_padding(Thickness::new(3.0, 2.0, 3.0, 2.0));
-        cam_pill_box.set_corner_radius(CornerRadius::uniform(3.0));
-        cam_pill_box.set_background(Some(brush(Color::from_argb(0xB8, 0x22, 0x25, 0x2B))));
-        cam_pill_box.set_border_brush(Some(brush(STUDIO_BORDER_STRONG)));
+        cam_pill_box.set_margin(Thickness::new(0.0, 7.0, 8.0, 0.0));
+        cam_pill_box.set_padding(Thickness::new(2.0, 2.0, 2.0, 2.0));
+        cam_pill_box.set_corner_radius(CornerRadius::uniform(2.0));
+        cam_pill_box.set_background(Some(brush(Color::from_argb(0xB4, 0x1A, 0x1D, 0x22))));
+        cam_pill_box.set_border_brush(Some(brush(Color::from_argb(0x88, 0x38, 0x3C, 0x44))));
         cam_pill_box.set_border_thickness(Thickness::uniform(1.0));
         cam_pill_box.set_child(Some(cam_pill_strip.upcast::<Control>()));
         overlay_root.children().add(cam_pill_box);
@@ -542,6 +570,14 @@ impl StudioViewportChrome {
             turntable_toggle,
             cam_lens_badge,
             cam_pill_buttons,
+            mi_qualities,
+            mi_shadows,
+            mi_refl,
+            mi_ao,
+            mi_hud,
+            mi_gizmo,
+            mi_axes,
+            mi_tiers,
             hud_box,
             hud_line1,
             hud_line2,
@@ -553,7 +589,7 @@ impl StudioViewportChrome {
         }
     }
 
-    /// Sync viewport toolbar toggle visual states without triggering feedback events.
+    /// Sync viewport toolbar toggles, panel menu checkmarks, and camera pill without feedback loops.
     #[allow(clippy::too_many_arguments)]
     pub fn sync_toolbar(
         &self,
@@ -563,6 +599,10 @@ impl StudioViewportChrome {
         ao: bool,
         fast_ipr: bool,
         turntable: bool,
+        show_hud: bool,
+        show_gizmo: bool,
+        show_axes: bool,
+        tier_pref: RayTracingBackendPreference,
         view: CameraPresetView,
         fov_deg: f32,
     ) {
@@ -582,8 +622,25 @@ impl StudioViewportChrome {
             btn.set_background(Some(brush(if *v == view {
                 STUDIO_ACCENT
             } else {
-                STUDIO_BTN_IDLE
+                Color::from_argb(0x00, 0x00, 0x00, 0x00)
             })));
+            btn.set_foreground(Some(brush(if *v == view {
+                STUDIO_TEXT_BRIGHT
+            } else {
+                STUDIO_TEXT_SECONDARY
+            })));
+        }
+        for (q, mi) in &self.mi_qualities {
+            mi.set_is_checked(*q == quality);
+        }
+        self.mi_shadows.set_is_checked(shadows);
+        self.mi_refl.set_is_checked(reflections);
+        self.mi_ao.set_is_checked(ao);
+        self.mi_hud.set_is_checked(show_hud);
+        self.mi_gizmo.set_is_checked(show_gizmo);
+        self.mi_axes.set_is_checked(show_axes);
+        for (pref, mi) in &self.mi_tiers {
+            mi.set_is_checked(*pref == tier_pref);
         }
         self.syncing.set(false);
     }

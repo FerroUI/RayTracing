@@ -6,14 +6,15 @@
 //! - Color-coded multi-tone vector DAG node icons next to every node name (`TreeDataGridTemplateColumn`)
 //! - Two-way viewport selection sync and compact interactive visibility toggles
 
+use crate::menu_status::{add_menu_sep, create_studio_menu, menu_bar_item};
 use ferroui_base::collections::FerroList;
 use ferroui_base::layout::{HorizontalAlignment, Orientation, VerticalAlignment};
 use ferroui_base::media::{FontWeight, TextAlignment};
 use ferroui_base::{CornerRadius, Ref, Thickness};
 use ferroui_controls::templates::{FuncDataTemplate, IDataTemplate};
 use ferroui_controls::{
-    Border, Button, ColumnDefinition, Control, Grid, GridLength, GridUnitType, Menu, MenuItem,
-    RowDefinition, StackPanel, TextBox,
+    Border, Button, ColumnDefinition, Control, Grid, GridLength, GridUnitType, MenuItem,
+    MenuItemToggleType, RowDefinition, StackPanel, TextBox,
 };
 use ferroui_controls_treedatagrid::{
     HierarchicalTreeDataGridSourceExtensions, TreeDataGrid, TreeDataGridSourceExtensions,
@@ -25,9 +26,9 @@ use ferroui_theme_studio::icons::{
     ICON_DAG_SHAPE, ICON_DAG_WORLD, render_vector_icon,
 };
 use ferroui_theme_studio::tokens::{
-    STUDIO_ACCENT, STUDIO_BORDER_STRONG, STUDIO_BTN_IDLE, STUDIO_CHROME_BG, STUDIO_CHROME_DIM,
-    STUDIO_INPUT_BG, STUDIO_LIVE_GREEN, STUDIO_PANEL_BG, STUDIO_TEXT_BRIGHT, STUDIO_TEXT_MUTED,
-    STUDIO_TEXT_PRIMARY, STUDIO_TEXT_SECONDARY, brush,
+    STUDIO_ACCENT, STUDIO_BORDER_STRONG, STUDIO_CHROME_BG, STUDIO_CHROME_DIM, STUDIO_INPUT_BG,
+    STUDIO_PANEL_BG, STUDIO_TEXT_BRIGHT, STUDIO_TEXT_MUTED, STUDIO_TEXT_PRIMARY,
+    STUDIO_TEXT_SECONDARY, STUDIO_VIS_OFF, STUDIO_VIS_ON, brush,
 };
 use ferroui_theme_studio::widgets::{boxed_text, label, studio_button};
 use ferroui_treedatagrid_core::{
@@ -143,42 +144,49 @@ pub struct OutlinerPanel {
 
 impl OutlinerPanel {
     pub fn new(callbacks: OutlinerCallbacks) -> Rc<Self> {
-        // 1. Outliner Panel Menu Bar (`Display | Show`)
-        let out_menu = Menu::new();
-        out_menu.set_background(Some(brush(STUDIO_CHROME_DIM)));
-        out_menu.set_font_size(10.5);
-        out_menu.set_min_height(26.0);
+        // 1. Outliner Panel Menu Bar (`Display | Show`) — snappy 22px DCC menu bar
+        let fs = 11.0;
+        let out_menu = create_studio_menu(22.0, fs);
 
-        let m_display = MenuItem::new();
-        m_display.set_header(Some(boxed_text("Display")));
-        m_display.set_font_size(10.5);
-        m_display.set_margin(Thickness::new(1.0, 0.0, 1.0, 0.0));
-        m_display.set_padding(Thickness::new(4.0, 1.0, 4.0, 1.0));
+        let m_display = menu_bar_item("Display", fs);
         let mi_expand = MenuItem::new();
         mi_expand.set_header(Some(boxed_text("Expand All DAG Nodes")));
+        mi_expand.set_font_size(fs);
+        mi_expand.set_padding(Thickness::new(10.0, 3.0, 10.0, 3.0));
         let mi_collapse = MenuItem::new();
         mi_collapse.set_header(Some(boxed_text("Collapse to Root")));
+        mi_collapse.set_font_size(fs);
+        mi_collapse.set_padding(Thickness::new(10.0, 3.0, 10.0, 3.0));
         let mi_shapes = MenuItem::new();
-        mi_shapes.set_header(Some(boxed_text("Toggle Shape / Shader Children")));
+        mi_shapes.set_header(Some(boxed_text("Shape & Shader Children")));
+        mi_shapes.set_font_size(fs);
+        mi_shapes.set_padding(Thickness::new(10.0, 3.0, 10.0, 3.0));
+        mi_shapes.set_toggle_type(MenuItemToggleType::CheckBox);
+        mi_shapes.set_is_checked(true);
         m_display
             .items()
             .add(Some(Control::boxed(mi_expand.clone())));
         m_display
             .items()
             .add(Some(Control::boxed(mi_collapse.clone())));
+        add_menu_sep(&m_display);
         m_display
             .items()
             .add(Some(Control::boxed(mi_shapes.clone())));
 
-        let m_show = MenuItem::new();
-        m_show.set_header(Some(boxed_text("Show")));
-        m_show.set_font_size(10.5);
-        m_show.set_margin(Thickness::new(1.0, 0.0, 1.0, 0.0));
-        m_show.set_padding(Thickness::new(4.0, 1.0, 4.0, 1.0));
+        let m_show = menu_bar_item("Show", fs);
         let mi_cams = MenuItem::new();
-        mi_cams.set_header(Some(boxed_text("Toggle Cameras Group")));
+        mi_cams.set_header(Some(boxed_text("Cameras Group")));
+        mi_cams.set_font_size(fs);
+        mi_cams.set_padding(Thickness::new(10.0, 3.0, 10.0, 3.0));
+        mi_cams.set_toggle_type(MenuItemToggleType::CheckBox);
+        mi_cams.set_is_checked(true);
         let mi_lights = MenuItem::new();
-        mi_lights.set_header(Some(boxed_text("Toggle Lights Group")));
+        mi_lights.set_header(Some(boxed_text("Lights Group")));
+        mi_lights.set_font_size(fs);
+        mi_lights.set_padding(Thickness::new(10.0, 3.0, 10.0, 3.0));
+        mi_lights.set_toggle_type(MenuItemToggleType::CheckBox);
+        mi_lights.set_is_checked(true);
         m_show.items().add(Some(Control::boxed(mi_cams.clone())));
         m_show.items().add(Some(Control::boxed(mi_lights.clone())));
 
@@ -196,13 +204,15 @@ impl OutlinerPanel {
         let filter_box = TextBox::new();
         filter_box.set_placeholder_text(Some("Filter DAG nodes..."));
         filter_box.set_font_size(10.5);
-        filter_box.set_padding(Thickness::new(5.0, 2.0, 5.0, 2.0));
+        filter_box.set_min_height(22.0);
+        filter_box.set_height(22.0);
+        filter_box.set_padding(Thickness::new(6.0, 2.0, 6.0, 2.0));
         filter_box.set_background(Some(brush(STUDIO_INPUT_BG)));
         filter_box.set_foreground(Some(brush(STUDIO_TEXT_BRIGHT)));
         filter_box.set_border_brush(Some(brush(STUDIO_BORDER_STRONG)));
 
         let clear_btn = studio_button("×");
-        clear_btn.set_width(20.0);
+        clear_btn.set_width(22.0);
         clear_btn.set_height(22.0);
         clear_btn.set_padding(Thickness::uniform(0.0));
 
@@ -580,18 +590,20 @@ impl OutlinerPanel {
                 };
                 let btn = Button::new();
                 btn.set_content(Some(boxed_text(if is_vis { "V" } else { "–" })));
-                btn.set_width(20.0);
-                btn.set_height(18.0);
+                btn.set_width(18.0);
+                btn.set_height(16.0);
                 btn.set_padding(Thickness::uniform(0.0));
                 btn.set_corner_radius(CornerRadius::uniform(2.0));
-                btn.set_font_size(9.5);
-                btn.set_font_weight(FontWeight::Bold);
+                btn.set_font_size(9.0);
+                btn.set_font_weight(FontWeight::SemiBold);
                 btn.set_horizontal_alignment(HorizontalAlignment::Center);
                 btn.set_vertical_alignment(VerticalAlignment::Center);
+                btn.set_border_brush(Some(brush(STUDIO_BORDER_STRONG)));
+                btn.set_border_thickness(Thickness::uniform(1.0));
                 btn.set_background(Some(brush(if is_vis {
-                    STUDIO_LIVE_GREEN
+                    STUDIO_VIS_ON
                 } else {
-                    STUDIO_BTN_IDLE
+                    STUDIO_VIS_OFF
                 })));
                 btn.set_foreground(Some(brush(if is_vis {
                     STUDIO_TEXT_BRIGHT
