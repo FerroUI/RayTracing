@@ -22,7 +22,7 @@ use std::rc::Rc;
 
 /// Canonical dockable pane IDs in the 3D Workstation layout.
 pub const DOCK_ID_OUTLINER: &str = "outliner";
-pub const DOCK_ID_CONTENT_BROWSER: &str = "content_browser";
+pub const DOCK_ID_MODELING_TOOLKIT: &str = "modeling_toolkit";
 pub const DOCK_ID_VIEWPORT_3D: &str = "viewport_persp";
 pub const DOCK_ID_VIEWPORT_UIFX: &str = "viewport_uifx";
 pub const DOCK_ID_VIEWPORT_NANITE: &str = "viewport_nanite";
@@ -57,7 +57,7 @@ impl StudioWorkspacePreset {
         match self {
             Self::Classic3D | Self::ModelingStandard => "Studio Classic",
             Self::RenderingLookDev => "Rendering / LookDev",
-            Self::UiRayTracedEffects => "UI RT Effects Lab",
+            Self::UiRayTracedEffects => "UI Optics Lab",
             Self::NaniteVirtualGeo => "Nanite 100M+ Geo",
             Self::WavefrontObjStudio => "Wavefront OBJ Studio",
             Self::ExpertViewport => "Expert Viewport",
@@ -154,7 +154,7 @@ pub struct StudioDockWorkspace {
     pub document_dock: Rc<DocumentDock>,
     pub right_dock: Rc<ToolDock>,
     pub tool_outliner: Rc<Tool>,
-    pub tool_content: Rc<Tool>,
+    pub tool_modeling_toolkit: Rc<Tool>,
     pub doc_persp: Rc<Document>,
     pub doc_uifx: Rc<Document>,
     pub doc_nanite: Rc<Document>,
@@ -192,16 +192,16 @@ impl StudioDockWorkspace {
         };
 
         let tool_outliner = make_tool(DOCK_ID_OUTLINER, "Outliner");
-        let tool_content = make_tool(DOCK_ID_CONTENT_BROWSER, "Content Browser");
+        let tool_modeling_toolkit = make_tool(DOCK_ID_MODELING_TOOLKIT, "Modeling Toolkit");
         let doc_persp = make_doc(DOCK_ID_VIEWPORT_3D, "persp — ProGPU RT");
-        let doc_uifx = make_doc(DOCK_ID_VIEWPORT_UIFX, "UI RT Effects");
+        let doc_uifx = make_doc(DOCK_ID_VIEWPORT_UIFX, "UI Optics");
         let doc_nanite = make_doc(DOCK_ID_VIEWPORT_NANITE, "Nanite 100M+ Geo");
         let doc_obj = make_doc(DOCK_ID_VIEWPORT_OBJ, "OBJ — wgpu PBR");
         let tool_channel_box = make_tool(DOCK_ID_CHANNEL_BOX, "Channel Box");
         let tool_attr_editor = make_tool(DOCK_ID_ATTRIBUTE_EDITOR, "Attribute Editor");
         let tool_render_settings = make_tool(DOCK_ID_RENDER_SETTINGS, "Render Settings");
 
-        // Left ToolDock: Outliner + Content Browser (20.5% width -> full DAG names with crisp fit)
+        // Left ToolDock: Outliner + Modeling Toolkit (20.5% width -> full DAG names with crisp fit)
         let left_dock = ToolDock::new();
         left_dock.set_id("LeftDock".to_owned());
         left_dock.set_proportion(0.205);
@@ -210,7 +210,10 @@ impl StudioDockWorkspace {
         left_dock.set_is_collapsable(false);
         left_dock.set_active_dockable(Some(tool_outliner.clone()));
         left_dock.set_visible_dockables(Some(factory.create_list::<Option<Rc<dyn IDockable>>>(
-            vec![Some(tool_outliner.clone()), Some(tool_content.clone())],
+            vec![
+                Some(tool_outliner.clone()),
+                Some(tool_modeling_toolkit.clone()),
+            ],
         )));
 
         // Center DocumentDock: 3D Viewport (`persp`) + OBJ + Nanite + UI RT Effects (50.5% width)
@@ -289,7 +292,7 @@ impl StudioDockWorkspace {
             document_dock,
             right_dock,
             tool_outliner,
-            tool_content,
+            tool_modeling_toolkit,
             doc_persp,
             doc_uifx,
             doc_nanite,
@@ -320,7 +323,7 @@ impl StudioDockWorkspace {
                 self.document_dock.set_proportion(0.505);
                 self.right_dock.set_proportion(0.29);
                 self.left_dock
-                    .set_active_dockable(Some(self.tool_content.clone()));
+                    .set_active_dockable(Some(self.tool_outliner.clone()));
                 self.document_dock
                     .set_active_dockable(Some(self.doc_persp.clone()));
                 self.right_dock
@@ -342,7 +345,7 @@ impl StudioDockWorkspace {
                 self.document_dock.set_proportion(0.54);
                 self.right_dock.set_proportion(0.28);
                 self.left_dock
-                    .set_active_dockable(Some(self.tool_content.clone()));
+                    .set_active_dockable(Some(self.tool_outliner.clone()));
                 self.document_dock
                     .set_active_dockable(Some(self.doc_nanite.clone()));
                 self.right_dock
@@ -380,10 +383,24 @@ impl StudioDockWorkspace {
 
     pub fn focus_left_tab(&self, id: &str) {
         let target: Rc<dyn IDockable> = match id {
-            DOCK_ID_CONTENT_BROWSER => self.tool_content.clone(),
+            DOCK_ID_MODELING_TOOLKIT => self.tool_modeling_toolkit.clone(),
             _ => self.tool_outliner.clone(),
         };
         self.left_dock.set_active_dockable(Some(target));
+    }
+
+    pub fn active_left_dock_id(&self) -> String {
+        self.left_dock
+            .active_dockable()
+            .map(|d| d.id())
+            .unwrap_or_else(|| DOCK_ID_OUTLINER.to_owned())
+    }
+
+    pub fn active_right_dock_id(&self) -> String {
+        self.right_dock
+            .active_dockable()
+            .map(|d| d.id())
+            .unwrap_or_else(|| DOCK_ID_CHANNEL_BOX.to_owned())
     }
 
     pub fn focus_document(&self, id: &str) {

@@ -9,16 +9,17 @@
 //!   Max/End (`120.00`) wells, plus `Loop` & `Auto Key` toggles.
 
 use ferroui_base::input::{
-    InputElement, PointerCaptureLostEventArgs, PointerEventArgs, PointerPressedEventArgs,
-    PointerReleasedEventArgs,
+    InputElement, Key, KeyEventArgs, PointerCaptureLostEventArgs, PointerEventArgs,
+    PointerPressedEventArgs, PointerReleasedEventArgs,
 };
 use ferroui_base::layout::{HorizontalAlignment, VerticalAlignment};
-use ferroui_base::media::{Color, FontWeight};
+use ferroui_base::media::{Color, FontWeight, TextAlignment};
 use ferroui_base::{CornerRadius, Ref, Thickness};
 use ferroui_controls::primitives::ToggleButton;
 use ferroui_controls::shapes::Rectangle;
 use ferroui_controls::{
     Border, Button, Canvas, ColumnDefinition, Control, Grid, GridLength, StackPanel, TextBlock,
+    TextBox,
 };
 use ferroui_theme_studio::icons::{
     ICON_T_END, ICON_T_KEY, ICON_T_LOOP, ICON_T_PLAY, ICON_T_REWIND, ICON_T_STEP_BACK,
@@ -54,7 +55,7 @@ pub struct StudioTimelineBar {
     ruler_canvas: Ref<Canvas>,
     playhead_box: Ref<Border>,
     playhead_lbl: Ref<TextBlock>,
-    frame_lbl: Ref<TextBlock>,
+    frame_input: Ref<TextBox>,
     play_btn: Ref<Button>,
     pub loop_toggle: Ref<ToggleButton>,
     pub autokey_toggle: Ref<ToggleButton>,
@@ -120,11 +121,24 @@ impl StudioTimelineBar {
         Grid::set_column(&ruler_host, 0);
         time_grid.children().add(ruler_host.clone());
 
-        // Current frame well
-        let (frame_well, frame_lbl) = numeric_well("1.00", 50.0);
-        frame_well.set_margin(Thickness::new(6.0, 0.0, 6.0, 0.0));
-        Grid::set_column(&frame_well, 1);
-        time_grid.children().add(frame_well);
+        // Interactive editable current-frame input well (type frame number + Enter to jump)
+        let frame_input = TextBox::new();
+        frame_input.set_text(Some("1.00"));
+        frame_input.set_width(54.0);
+        frame_input.set_height(22.0);
+        frame_input.set_min_height(22.0);
+        frame_input.set_font_size(10.5);
+        frame_input.set_text_alignment(TextAlignment::Right);
+        frame_input.set_padding(Thickness::new(4.0, 2.0, 5.0, 2.0));
+        frame_input.set_margin(Thickness::new(6.0, 0.0, 6.0, 0.0));
+        frame_input.set_vertical_alignment(VerticalAlignment::Center);
+        frame_input.set_background(Some(brush(STUDIO_INPUT_BG)));
+        frame_input.set_foreground(Some(brush(STUDIO_TEXT_BRIGHT)));
+        frame_input.set_border_brush(Some(brush(STUDIO_BORDER_STRONG)));
+        frame_input.set_border_thickness(Thickness::uniform(1.0));
+        frame_input.set_corner_radius(CornerRadius::uniform(2.0));
+        Grid::set_column(&frame_input, 1);
+        time_grid.children().add(frame_input.clone());
 
         // Transport vector icon cluster (uniform 22x22 height across all transport keys)
         let transport = h_strip(2.0);
@@ -232,7 +246,7 @@ impl StudioTimelineBar {
             ruler_canvas,
             playhead_box,
             playhead_lbl,
-            frame_lbl,
+            frame_input: frame_input.clone(),
             play_btn: play_btn.clone(),
             loop_toggle,
             autokey_toggle,
@@ -241,6 +255,32 @@ impl StudioTimelineBar {
             dragging: Cell::new(false),
             last_width: Cell::new(0.0),
         });
+
+        // Wire editable current-frame input (Enter commits typed frame number)
+        {
+            let tl = Rc::downgrade(&timeline);
+            let cb = callbacks.on_scrub_frame.clone();
+            let input = frame_input.clone();
+            let _ = frame_input.add_handler(
+                InputElement::key_down_event(),
+                move |_, e: &KeyEventArgs| {
+                    if e.key == Key::Return
+                        && let Some(tl) = tl.upgrade()
+                    {
+                        let raw = input.text().unwrap_or_default();
+                        if let Ok(parsed) = raw.trim().parse::<f64>() {
+                            let f = parsed.clamp(MIN_FRAME, MAX_FRAME);
+                            tl.set_frame(f);
+                            cb(f);
+                        } else {
+                            let cur = tl.current_frame.get();
+                            input.set_text(Some(&format!("{cur:.2}")));
+                        }
+                        e.set_handled(true);
+                    }
+                },
+            );
+        }
 
         // Wire transport buttons
         {
@@ -375,7 +415,7 @@ impl StudioTimelineBar {
     pub fn set_frame(&self, frame: f64) {
         let f = frame.clamp(MIN_FRAME, MAX_FRAME);
         self.current_frame.set(f);
-        self.frame_lbl.set_text(Some(&format!("{f:.2}")));
+        self.frame_input.set_text(Some(&format!("{f:.2}")));
         self.playhead_lbl.set_text(Some(&format!("{:.0}", f)));
         let w = self.ruler_width();
         if (w - self.last_width.get()).abs() > 2.0 {

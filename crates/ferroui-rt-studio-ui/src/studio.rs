@@ -1,16 +1,16 @@
 //! Complete 3D DCC Workstation built on:
 //! - Custom **WinUI 3** dark slate theme (`ferroui-theme-studio`)
-//! - **`FerroRibbon`** (File menu, Quick Access Toolbar & 5 Studio Shelf Ribbon Tabs)
-//! - **`FerroDock`** (dockable, resizable, pinnable Outliner / Viewport / Channel Box / Attribute Editor / Render Settings)
+//! - **`FerroRibbon`** (6 Streamlined DCC Shelf Ribbon Tabs)
+//! - **`FerroDock`** (dockable, resizable, pinnable Outliner / Modeling Toolkit / Viewport / Channel Box / Attribute Editor / Render Settings)
 //! - **`TreeDataGrid`** (hierarchical DAG Outliner + Channel Box / Attribute Editor / Render Settings property panels)
 //! - Authentic Studio Left Tool Box, Viewport Panel Menu Bar, Time Slider, Script Command Line, and Help/Status Line.
 
 use crate::dock_layout::{
-    DOCK_ID_ATTRIBUTE_EDITOR, DOCK_ID_CHANNEL_BOX, DOCK_ID_CONTENT_BROWSER, DOCK_ID_OUTLINER,
+    DOCK_ID_ATTRIBUTE_EDITOR, DOCK_ID_CHANNEL_BOX, DOCK_ID_MODELING_TOOLKIT, DOCK_ID_OUTLINER,
     DOCK_ID_RENDER_SETTINGS, DOCK_ID_VIEWPORT_3D, DOCK_ID_VIEWPORT_NANITE, DOCK_ID_VIEWPORT_OBJ,
     DOCK_ID_VIEWPORT_UIFX, StudioDockWorkspace, StudioWorkspacePreset,
 };
-use crate::menu_status::StudioHeaderBars;
+use crate::menu_status::{StudioHeaderBars, build_viewport_context_menu};
 use crate::outliner::{OutlinerCallbacks, OutlinerPanel};
 use crate::property_grid::{
     PropertyRow, build_property_tree_grid, build_property_tree_grid_with_source, slider_editor_cell,
@@ -20,16 +20,17 @@ use crate::timeline::{StudioTimelineBar, TimelineCallbacks};
 use crate::viewport::ViewportPresenter;
 use crate::viewport_overlay::StudioViewportChrome;
 use ferroui_base::input::{
-    InputElement, Key, KeyEventArgs, KeyModifiers, PointerCaptureLostEventArgs, PointerEventArgs,
-    PointerPressedEventArgs, PointerReleasedEventArgs, PointerWheelEventArgs,
+    ContextRequestedEventArgs, InputElement, Key, KeyEventArgs, KeyModifiers,
+    PointerCaptureLostEventArgs, PointerEventArgs, PointerPressedEventArgs,
+    PointerReleasedEventArgs, PointerWheelEventArgs,
 };
 use ferroui_base::layout::{HorizontalAlignment, VerticalAlignment};
 use ferroui_base::media::{Color, FontWeight, Stretch};
 use ferroui_base::threading::DispatcherTimer;
 use ferroui_base::{CornerRadius, Ref, Thickness};
 use ferroui_controls::{
-    Border, Button, CheckBox, ColumnDefinition, Control, Grid, GridLength, Image, RowDefinition,
-    ScrollViewer, Slider, StackPanel, TextBlock, TextBox, WrapPanel,
+    Border, Button, CheckBox, ColumnDefinition, ContextMenu, Control, Grid, GridLength, Image,
+    RowDefinition, ScrollViewer, Slider, StackPanel, TextBlock, TextBox, ToolTip, WrapPanel,
 };
 use ferroui_nanite::{
     NaniteCamera, NaniteEngine, NanitePresetScene, NaniteRenderConfig, NaniteTelemetry,
@@ -44,8 +45,8 @@ use ferroui_rt_core::materials::{
     set_material_albedo, set_material_emissive_intensity, set_material_ior, set_material_roughness,
 };
 use ferroui_rt_core::{
-    CameraPresetView, LightingPreset, MaterialKind, MaterialPreset, StudioPresetScene,
-    TransformTool,
+    CameraPresetView, LightingPreset, MaterialKind, MaterialPreset, PrimitiveSpec,
+    StudioPresetScene, TransformTool,
 };
 use ferroui_rt_engine::{FrameTelemetry, StudioRayTracingEngine, StudioRenderConfig};
 use ferroui_rt_ui_effects::{UiEffectParams, UiRayTracingEffectMode, UiRayTracingEffectsEngine};
@@ -63,8 +64,8 @@ use ferroui_theme_studio::tokens::{
     brush,
 };
 use ferroui_theme_studio::widgets::{
-    compact_slider, h_divider, h_strip, label, mono_label, studio_button, studio_checkbox,
-    studio_frame_layout, toolbox_icon_button, wrapped_label,
+    boxed_text, compact_slider, h_divider, h_strip, label, mono_label, studio_button,
+    studio_checkbox, studio_frame_layout, toolbox_icon_button, wrapped_label,
 };
 use ferroui_treedatagrid_core::{HierarchicalTreeDataGridSource, IndexPath};
 use progpu::ray_tracing::{RayTracingBackendPreference, RayTracingTier, RayTracingToneMapping};
@@ -198,6 +199,7 @@ pub struct RayTracingStudio {
     // Viewports
     viewport_3d_stage: Ref<Border>,
     viewport_3d_image: Ref<Image>,
+    viewport_context_menu: Ref<ContextMenu>,
     viewport_uifx_stage: Ref<Border>,
     viewport_uifx_image: Ref<Image>,
     viewport_nanite_stage: Ref<Border>,
@@ -209,9 +211,11 @@ pub struct RayTracingStudio {
     obj_hud_line1: Ref<TextBlock>,
     obj_hud_line2: Ref<TextBlock>,
 
-    // Left Studio Tool Box
+    // Left Studio Tool Box & Modeling Toolkit
     toolbox_buttons: Vec<(TransformTool, Ref<Button>)>,
-    scene_browser_buttons: Vec<(StudioPresetScene, Ref<Button>)>,
+    tb_workspace_buttons: Vec<(StudioWorkspacePreset, Ref<Button>)>,
+    mtk_tool_buttons: Vec<(TransformTool, Ref<Button>)>,
+    mtk_snap_cb: Ref<CheckBox>,
 
     // Channel Box & Display Layers controls
     cb_node_header: Ref<TextBlock>,
@@ -288,7 +292,6 @@ pub struct RayTracingStudio {
     uifx_bevel_lbl: Ref<TextBlock>,
     uifx_gi_lbl: Ref<TextBlock>,
 
-    nanite_scene_buttons: Vec<(NanitePresetScene, Ref<Button>)>,
     nanite_vis_buttons: Vec<(NaniteVisualizationMode, Ref<Button>)>,
     nanite_err_lbl: Ref<TextBlock>,
     nanite_swhw_lbl: Ref<TextBlock>,
@@ -298,7 +301,6 @@ pub struct RayTracingStudio {
     nanite_orbit_cb: Ref<CheckBox>,
 
     obj_stats_lbl: Ref<TextBlock>,
-    obj_sample_buttons: Vec<(ObjSamplePreset, Ref<Button>)>,
     obj_mode_buttons: Vec<(ObjRenderMode, Ref<Button>)>,
     obj_curves_cb: Ref<CheckBox>,
     obj_points_cb: Ref<CheckBox>,
@@ -489,49 +491,131 @@ impl RayTracingStudio {
             },
         });
 
-        // Content Browser (8 Curated Studio Scenes + Material / Lighting quick cards)
-        let scenes_stack = StackPanel::new();
-        scenes_stack.set_spacing(5.0);
-        scenes_stack.children().add(label(
-            "CURATED 3D STUDIO SCENES",
-            10.5,
-            FontWeight::SemiBold,
-            STUDIO_TEXT_SECONDARY,
-        ));
-        let mut scene_browser_buttons = Vec::with_capacity(StudioPresetScene::ALL.len());
-        for preset in StudioPresetScene::ALL {
-            let btn = Button::new();
-            btn.set_horizontal_alignment(HorizontalAlignment::Stretch);
-            btn.set_horizontal_content_alignment(HorizontalAlignment::Left);
-            btn.set_padding(Thickness::new(8.0, 5.0, 8.0, 5.0));
-            btn.set_corner_radius(CornerRadius::uniform(2.0));
-            btn.set_border_brush(Some(brush(STUDIO_BORDER_STRONG)));
-            btn.set_border_thickness(Thickness::uniform(1.0));
-            let body = StackPanel::new();
-            body.set_spacing(1.0);
-            body.children().add(label(
-                preset.title(),
-                11.5,
-                FontWeight::SemiBold,
-                STUDIO_TEXT_BRIGHT,
-            ));
-            body.children().add(wrapped_label(
-                preset.subtitle(),
-                10.0,
-                FontWeight::Normal,
-                STUDIO_TEXT_SECONDARY,
-            ));
-            btn.set_content(Some(Control::boxed(body)));
-            scenes_stack.children().add(btn.clone());
-            scene_browser_buttons.push((preset, btn));
+        // Modeling Toolkit (classic 3D DCC production toolkit: Transform, Mesh Ops, Primitives, Shaders, OBJ)
+        let mtk_stack = StackPanel::new();
+        mtk_stack.set_spacing(6.0);
+
+        let make_mtk_btn = |text: &str, cmd: StudioRibbonCommand| -> Ref<Button> {
+            let b = studio_button(text);
+            b.set_margin(Thickness::new(0.0, 0.0, 3.0, 3.0));
+            b.set_padding(Thickness::new(7.0, 3.0, 7.0, 3.0));
+            b.set_font_size(11.0);
+            let cb = ribbon_dispatch.clone();
+            b.click(move |_, _| cb(cmd.clone()));
+            b
+        };
+
+        // 1. Transform Tools section
+        let mtk_transform_body = StackPanel::new();
+        mtk_transform_body.set_spacing(5.0);
+        let mtk_tools_wrap = WrapPanel::new();
+        let mut mtk_tool_buttons = Vec::new();
+        for (tool, lbl) in [
+            (TransformTool::Select, "Select (Q)"),
+            (TransformTool::Translate, "Move (W)"),
+            (TransformTool::Rotate, "Rotate (E)"),
+            (TransformTool::Scale, "Scale (R)"),
+        ] {
+            let b = make_mtk_btn(lbl, StudioRibbonCommand::SelectTool(tool));
+            mtk_tools_wrap.children().add(b.clone());
+            mtk_tool_buttons.push((tool, b));
         }
-        let content_browser_scroll = ScrollViewer::new();
-        content_browser_scroll.set_padding(Thickness::uniform(7.0));
-        content_browser_scroll.set_background(Some(brush(STUDIO_PANEL_BG)));
-        content_browser_scroll.set_content(Some(Control::boxed(scenes_stack)));
+        mtk_transform_body.children().add(mtk_tools_wrap);
+
+        let mtk_snap_cb = studio_checkbox("Snap to Grid (X)", false);
+        mtk_transform_body.children().add(mtk_snap_cb.clone());
+
+        let mtk_xform_ops = WrapPanel::new();
+        mtk_xform_ops.children().add(make_mtk_btn(
+            "Zero Transform",
+            StudioRibbonCommand::ResetTransform,
+        ));
+        mtk_xform_ops.children().add(make_mtk_btn(
+            "Drop to Y=0",
+            StudioRibbonCommand::DropToGround,
+        ));
+        mtk_transform_body.children().add(mtk_xform_ops);
+        mtk_stack.children().add(studio_frame_layout(
+            "Transform Tools",
+            &mtk_transform_body.upcast::<Control>(),
+        ));
+
+        // 2. Mesh Operations section
+        let mtk_mesh_wrap = WrapPanel::new();
+        for (lbl, cmd) in [
+            ("Smooth (+1)", StudioRibbonCommand::Subdivide),
+            ("Smooth Normals", StudioRibbonCommand::ToggleSmoothNormals),
+            ("Duplicate", StudioRibbonCommand::Duplicate),
+            ("Delete", StudioRibbonCommand::Delete),
+        ] {
+            mtk_mesh_wrap.children().add(make_mtk_btn(lbl, cmd));
+        }
+        mtk_stack.children().add(studio_frame_layout(
+            "Mesh Operations",
+            &mtk_mesh_wrap.upcast::<Control>(),
+        ));
+
+        // 3. Polygon Primitives section
+        let mtk_prim_wrap = WrapPanel::new();
+        for (lbl, spec) in [
+            ("Cube", PrimitiveSpec::default_cube()),
+            ("Sphere", PrimitiveSpec::default_sphere()),
+            ("Cylinder", PrimitiveSpec::default_cylinder()),
+            ("Cone", PrimitiveSpec::default_cone()),
+            ("Torus", PrimitiveSpec::default_torus()),
+            ("Prism", PrimitiveSpec::default_prism()),
+            ("Capsule", PrimitiveSpec::default_capsule()),
+            ("Beveled", PrimitiveSpec::default_beveled_block()),
+        ] {
+            mtk_prim_wrap
+                .children()
+                .add(make_mtk_btn(lbl, StudioRibbonCommand::AddPrimitive(spec)));
+        }
+        mtk_prim_wrap
+            .children()
+            .add(make_mtk_btn("Point Light", StudioRibbonCommand::AddLight));
+        mtk_stack.children().add(studio_frame_layout(
+            "Polygon Primitives",
+            &mtk_prim_wrap.upcast::<Control>(),
+        ));
+
+        // 4. Surface Shaders section
+        let mtk_mat_wrap = WrapPanel::new();
+        for preset in MaterialPreset::ALL {
+            mtk_mat_wrap.children().add(make_mtk_btn(
+                preset.label(),
+                StudioRibbonCommand::ApplyMaterial(preset),
+            ));
+        }
+        mtk_stack.children().add(studio_frame_layout(
+            "Surface Shaders",
+            &mtk_mat_wrap.upcast::<Control>(),
+        ));
+
+        // 5. Wavefront OBJ Pipeline section
+        let mtk_obj_wrap = WrapPanel::new();
+        let mtk_import_obj = make_mtk_btn(
+            "Import .OBJ / .MTL...",
+            StudioRibbonCommand::ImportObjFileDialog,
+        );
+        mtk_import_obj.set_background(Some(brush(STUDIO_ACCENT)));
+        mtk_obj_wrap.children().add(mtk_import_obj);
+        mtk_obj_wrap.children().add(make_mtk_btn(
+            "Send to Ray Tracer",
+            StudioRibbonCommand::SendObjToRayTracer,
+        ));
+        mtk_stack.children().add(studio_frame_layout(
+            "Wavefront OBJ",
+            &mtk_obj_wrap.upcast::<Control>(),
+        ));
+
+        let modeling_toolkit_scroll = ScrollViewer::new();
+        modeling_toolkit_scroll.set_padding(Thickness::uniform(6.0));
+        modeling_toolkit_scroll.set_background(Some(brush(STUDIO_PANEL_BG)));
+        modeling_toolkit_scroll.set_content(Some(Control::boxed(mtk_stack)));
 
         // =====================================================================
-        // 3. CENTER VIEWPORTS (`persp` 3D Studio Panel + `UI RT Effects` GPU Panel)
+        // 3. CENTER VIEWPORTS (`persp` 3D Studio Panel + `UI Optics` GPU Panel)
         // =====================================================================
         let viewport_3d_image = Image::new();
         viewport_3d_image.set_stretch(Stretch::Uniform);
@@ -545,9 +629,14 @@ impl RayTracingStudio {
             .children()
             .add(viewport_chrome.overlay_root.clone());
 
+        let viewport_context_menu = build_viewport_context_menu(ribbon_dispatch.clone());
+
         let viewport_3d_stage = Border::new();
         viewport_3d_stage.set_background(Some(brush(STUDIO_VIEWPORT_BG)));
+        viewport_3d_stage.set_border_brush(Some(brush(Color::from_rgb(0x16, 0x19, 0x1E))));
+        viewport_3d_stage.set_border_thickness(Thickness::uniform(1.0));
         viewport_3d_stage.set_clip_to_bounds(true);
+        viewport_3d_stage.set_context_menu(Some(viewport_context_menu.clone()));
         viewport_3d_stage.set_child(Some(vp_stage_layers.upcast::<Control>()));
 
         let viewport_3d_pane = Grid::new();
@@ -571,7 +660,7 @@ impl RayTracingStudio {
             .add(viewport_chrome.icon_toolbar.clone());
         viewport_3d_pane.children().add(viewport_3d_stage.clone());
 
-        // UI RT Effects Document Pane
+        // UI Optics Document Pane
         let uifx_bar = Border::new();
         uifx_bar.set_background(Some(brush(STUDIO_CHROME_BG)));
         uifx_bar.set_border_brush(Some(brush(STUDIO_BORDER_STRONG)));
@@ -579,7 +668,7 @@ impl RayTracingStudio {
         uifx_bar.set_padding(Thickness::new(8.0, 3.0, 8.0, 3.0));
         uifx_bar.set_child(Some(
             mono_label(
-                "UI RT Effects  ·  Move cursor to steer 3D optical lens & area light  ·  Modes in shelf or Attribute Editor",
+                "UI Optics  ·  Move cursor to steer 3D optical lens & area light  ·  Switch modes via Samples menu or UI Optics shelf",
                 10.5,
                 STUDIO_TEXT_PRIMARY,
             )
@@ -1111,17 +1200,6 @@ impl RayTracingStudio {
             44.0,
         );
 
-        let nanite_scenes_wrap = WrapPanel::new();
-        let mut nanite_scene_buttons = Vec::new();
-        for preset in NanitePresetScene::ALL {
-            let b = studio_button(preset.title());
-            b.set_margin(Thickness::new(0.0, 0.0, 3.0, 3.0));
-            b.set_padding(Thickness::new(5.0, 2.0, 5.0, 2.0));
-            b.set_font_size(10.0);
-            nanite_scenes_wrap.children().add(b.clone());
-            nanite_scene_buttons.push((preset, b));
-        }
-
         let nanite_vis_wrap = WrapPanel::new();
         let mut nanite_vis_buttons = Vec::new();
         for mode in NaniteVisualizationMode::ALL {
@@ -1169,17 +1247,6 @@ impl RayTracingStudio {
         obj_import_btn.set_padding(Thickness::new(7.0, 3.0, 7.0, 3.0));
         obj_import_btn.set_font_size(10.5);
         obj_import_btn.set_background(Some(brush(STUDIO_ACCENT)));
-
-        let obj_samples_wrap = WrapPanel::new();
-        let mut obj_sample_buttons = Vec::new();
-        for preset in ObjSamplePreset::ALL {
-            let b = studio_button(preset.title());
-            b.set_margin(Thickness::new(0.0, 0.0, 3.0, 3.0));
-            b.set_padding(Thickness::new(5.0, 2.0, 5.0, 2.0));
-            b.set_font_size(10.0);
-            obj_samples_wrap.children().add(b.clone());
-            obj_sample_buttons.push((preset, b));
-        }
 
         let obj_modes_wrap = WrapPanel::new();
         let mut obj_mode_buttons = Vec::new();
@@ -1273,7 +1340,6 @@ impl RayTracingStudio {
                     "Nanite Geometry",
                     "100M+",
                     vec![
-                        PropertyRow::item("Scene Preset", None, nanite_scenes_wrap.upcast()),
                         PropertyRow::item("View Mode", None, nanite_vis_wrap.upcast()),
                         PropertyRow::item("LOD Error", None, nanite_err_cell),
                         PropertyRow::item("SW/HW Split", None, nanite_swhw_cell),
@@ -1289,7 +1355,6 @@ impl RayTracingStudio {
                     vec![
                         PropertyRow::item("Active Asset", None, obj_stats_lbl.clone().upcast()),
                         PropertyRow::item("Load File", None, obj_import_btn.clone().upcast()),
-                        PropertyRow::item("OBJ Samples", None, obj_samples_wrap.upcast()),
                         PropertyRow::item("Shading Mode", None, obj_modes_wrap.upcast()),
                         PropertyRow::item("Curves / l", None, obj_curves_cb.clone().upcast()),
                         PropertyRow::item("Points / p", None, obj_points_cb.clone().upcast()),
@@ -1315,7 +1380,7 @@ impl RayTracingStudio {
         for (sec_idx, title) in [
             (0usize, "Surface"),
             (1usize, "Sky"),
-            (2usize, "UI RT"),
+            (2usize, "Optics"),
             (3usize, "Nanite"),
             (4usize, "OBJ"),
         ] {
@@ -1498,8 +1563,8 @@ impl RayTracingStudio {
         let mut dock_views: HashMap<String, Ref<Control>> = HashMap::new();
         dock_views.insert(DOCK_ID_OUTLINER.to_owned(), outliner.root().upcast());
         dock_views.insert(
-            DOCK_ID_CONTENT_BROWSER.to_owned(),
-            content_browser_scroll.upcast(),
+            DOCK_ID_MODELING_TOOLKIT.to_owned(),
+            modeling_toolkit_scroll.upcast(),
         );
         dock_views.insert(DOCK_ID_VIEWPORT_3D.to_owned(), viewport_3d_pane.upcast());
         dock_views.insert(
@@ -1546,7 +1611,7 @@ impl RayTracingStudio {
             toolbox_icon_button(ICON_LAYOUT_CLASSIC, 17.0, "Layout: Studio Classic 3D");
         let tb_ws_render =
             toolbox_icon_button(ICON_LAYOUT_LOOKDEV, 17.0, "Layout: Rendering / LookDev");
-        let tb_ws_uifx = toolbox_icon_button(ICON_LAYOUT_UIFX, 17.0, "Layout: UI RT Effects Lab");
+        let tb_ws_uifx = toolbox_icon_button(ICON_LAYOUT_UIFX, 17.0, "Layout: UI Optics Lab");
         let tb_ws_nanite = toolbox_icon_button(
             ICON_NANITE_CLUSTER,
             17.0,
@@ -1558,6 +1623,23 @@ impl RayTracingStudio {
             "Layout: Wavefront OBJ / MTL Studio (wgpu PBR -> RT & Nanite)",
         );
         let tb_ws_expert = toolbox_icon_button(ICON_LAYOUT_SINGLE, 17.0, "Layout: Expert Viewport");
+        let tb_workspace_buttons = vec![
+            (StudioWorkspacePreset::Classic3D, tb_ws_classic.clone()),
+            (
+                StudioWorkspacePreset::RenderingLookDev,
+                tb_ws_render.clone(),
+            ),
+            (
+                StudioWorkspacePreset::UiRayTracedEffects,
+                tb_ws_uifx.clone(),
+            ),
+            (
+                StudioWorkspacePreset::NaniteVirtualGeo,
+                tb_ws_nanite.clone(),
+            ),
+            (StudioWorkspacePreset::WavefrontObjStudio, tb_ws_obj.clone()),
+            (StudioWorkspacePreset::ExpertViewport, tb_ws_expert.clone()),
+        ];
         toolbox_stack.children().add(tb_ws_classic.clone());
         toolbox_stack.children().add(tb_ws_render.clone());
         toolbox_stack.children().add(tb_ws_uifx.clone());
@@ -1572,11 +1654,11 @@ impl RayTracingStudio {
         toolbox_stack.children().add(tb_fit_btn.clone());
 
         let left_toolbox = Border::new();
-        left_toolbox.set_width(38.0);
+        left_toolbox.set_width(36.0);
         left_toolbox.set_background(Some(brush(STUDIO_CHROME_BG)));
         left_toolbox.set_border_brush(Some(brush(STUDIO_BORDER_STRONG)));
         left_toolbox.set_border_thickness(Thickness::new(0.0, 0.0, 1.0, 0.0));
-        left_toolbox.set_padding(Thickness::new(3.0, 6.0, 3.0, 6.0));
+        left_toolbox.set_padding(Thickness::new(2.0, 5.0, 2.0, 5.0));
         left_toolbox.set_child(Some(toolbox_stack.upcast::<Control>()));
 
         let workspace_grid = Grid::new();
@@ -1672,6 +1754,9 @@ impl RayTracingStudio {
                 1.6,
                 ferroui_controls::GridUnitType::Star,
             )));
+        cmd_grid
+            .column_definitions()
+            .add(ColumnDefinition::with_width(GridLength::auto()));
 
         let cmd_badge = Border::new();
         cmd_badge.set_background(Some(brush(STUDIO_PANEL_ALT)));
@@ -1716,6 +1801,16 @@ impl RayTracingStudio {
         cmd_result_well.set_child(Some(cmd_result_lbl.clone().upcast::<Control>()));
         Grid::set_column(&cmd_result_well, 3);
         cmd_grid.children().add(cmd_result_well);
+
+        let cmd_help_btn = studio_button("?");
+        cmd_help_btn.set_width(22.0);
+        cmd_help_btn.set_height(22.0);
+        cmd_help_btn.set_margin(Thickness::new(6.0, 0.0, 0.0, 0.0));
+        cmd_help_btn.set_padding(Thickness::uniform(0.0));
+        cmd_help_btn.set_font_size(11.0);
+        ToolTip::set_tip(&cmd_help_btn, Some(boxed_text("Script Command Reference")));
+        Grid::set_column(&cmd_help_btn, 4);
+        cmd_grid.children().add(cmd_help_btn.clone());
 
         let cmd_bar = Border::new();
         cmd_bar.set_background(Some(brush(STUDIO_CHROME_DIM)));
@@ -1844,6 +1939,7 @@ impl RayTracingStudio {
             timeline,
             viewport_3d_stage,
             viewport_3d_image,
+            viewport_context_menu,
             viewport_uifx_stage,
             viewport_uifx_image,
             viewport_nanite_stage,
@@ -1855,7 +1951,9 @@ impl RayTracingStudio {
             obj_hud_line1,
             obj_hud_line2,
             toolbox_buttons,
-            scene_browser_buttons,
+            tb_workspace_buttons,
+            mtk_tool_buttons,
+            mtk_snap_cb,
             cb_node_header,
             cb_visible_cb,
             cb_smooth_cb,
@@ -1925,7 +2023,6 @@ impl RayTracingStudio {
             uifx_elev_lbl,
             uifx_bevel_lbl,
             uifx_gi_lbl,
-            nanite_scene_buttons,
             nanite_vis_buttons,
             nanite_err_lbl,
             nanite_swhw_lbl,
@@ -1934,7 +2031,6 @@ impl RayTracingStudio {
             nanite_cone_cb,
             nanite_orbit_cb,
             obj_stats_lbl,
-            obj_sample_buttons,
             obj_mode_buttons,
             obj_curves_cb,
             obj_points_cb,
@@ -1997,6 +2093,7 @@ impl RayTracingStudio {
             tb_frame_btn,
             tb_fit_btn,
             cmd_run_btn,
+            cmd_help_btn,
             uifx_ior_sl,
             uifx_disp_sl,
             uifx_rough_sl,
@@ -2043,7 +2140,7 @@ impl RayTracingStudio {
         if let Some(m) = vis_mode {
             self.handle_ribbon_command(StudioRibbonCommand::SetNaniteVisMode(m));
         }
-        self.ribbon_bar.select_tab_index(5);
+        self.ribbon_bar.select_tab_index(3);
         // Expand the NANITE VIRTUAL GEO section in the Attribute Editor
         self.ae_grid_source.collapse_all();
         self.ae_grid_source.expand(&IndexPath::new(3));
@@ -2059,7 +2156,7 @@ impl RayTracingStudio {
                 StudioWorkspacePreset::WavefrontObjStudio,
             ));
         }
-        self.ribbon_bar.select_tab_index(6);
+        self.ribbon_bar.select_tab_index(4);
         self.ae_grid_source.collapse_all();
         self.ae_grid_source.expand(&IndexPath::new(4));
         self.refresh_chrome_states();
@@ -2085,12 +2182,12 @@ impl RayTracingStudio {
                 st.obj_renderer = Some(ObjWgpuRenderer::new(scene));
             }
             st.obj_camera = cam;
-            st.active_menu_set = 6;
+            st.active_menu_set = 4;
             st.active_workspace = StudioWorkspacePreset::WavefrontObjStudio;
         }
         self.dock.focus_document(DOCK_ID_VIEWPORT_OBJ);
         self.dock.focus_right_tab(DOCK_ID_ATTRIBUTE_EDITOR);
-        self.ribbon_bar.select_tab_index(6);
+        self.ribbon_bar.select_tab_index(4);
         self.ae_grid_source.collapse_all();
         self.ae_grid_source.expand(&IndexPath::new(4));
         self.obj_stats_lbl.set_text(Some(&format!(
@@ -2233,12 +2330,12 @@ impl RayTracingStudio {
                 st.obj_renderer = Some(ObjWgpuRenderer::new(scene));
             }
             st.obj_camera = cam;
-            st.active_menu_set = 6;
+            st.active_menu_set = 4;
             st.active_workspace = StudioWorkspacePreset::WavefrontObjStudio;
         }
         self.dock.focus_document(DOCK_ID_VIEWPORT_OBJ);
         self.dock.focus_right_tab(DOCK_ID_ATTRIBUTE_EDITOR);
-        self.ribbon_bar.select_tab_index(6);
+        self.ribbon_bar.select_tab_index(4);
         self.ae_grid_source.collapse_all();
         self.ae_grid_source.expand(&IndexPath::new(4));
         self.obj_stats_lbl.set_text(Some(&format!(
@@ -2578,11 +2675,12 @@ impl RayTracingStudio {
                 {
                     let mut st = self.state.borrow_mut();
                     st.ui_fx_params.mode = mode;
-                    st.active_menu_set = 4;
+                    st.active_menu_set = 5;
                     st.active_workspace = StudioWorkspacePreset::UiRayTracedEffects;
                 }
                 self.dock.focus_document(DOCK_ID_VIEWPORT_UIFX);
                 self.dock.focus_right_tab(DOCK_ID_ATTRIBUTE_EDITOR);
+                self.ribbon_bar.select_tab_index(5);
                 self.refresh_chrome_states();
                 self.render_one_step(false);
             }
@@ -2599,7 +2697,7 @@ impl RayTracingStudio {
                         c
                     };
                     st.nanite_camera = cam;
-                    st.active_menu_set = 5;
+                    st.active_menu_set = 3;
                     st.active_workspace = StudioWorkspacePreset::NaniteVirtualGeo;
                     st.nanite_engine
                         .as_ref()
@@ -2608,7 +2706,7 @@ impl RayTracingStudio {
                 };
                 self.dock.focus_document(DOCK_ID_VIEWPORT_NANITE);
                 self.dock.focus_right_tab(DOCK_ID_ATTRIBUTE_EDITOR);
-                self.ribbon_bar.select_tab_index(5);
+                self.ribbon_bar.select_tab_index(3);
                 self.cmd_result_lbl.set_text(Some(&format!(
                     "// Result: Loaded Nanite '{}' ({:.1}M virtual tris)",
                     preset.title(),
@@ -2621,7 +2719,7 @@ impl RayTracingStudio {
                 {
                     let mut st = self.state.borrow_mut();
                     st.nanite_config.vis_mode = mode;
-                    st.active_menu_set = 5;
+                    st.active_menu_set = 3;
                     st.active_workspace = StudioWorkspacePreset::NaniteVirtualGeo;
                 }
                 self.dock.focus_document(DOCK_ID_VIEWPORT_NANITE);
@@ -2690,7 +2788,7 @@ impl RayTracingStudio {
                 {
                     let mut st = self.state.borrow_mut();
                     st.obj_config.mode = mode;
-                    st.active_menu_set = 6;
+                    st.active_menu_set = 4;
                     st.active_workspace = StudioWorkspacePreset::WavefrontObjStudio;
                 }
                 self.dock.focus_document(DOCK_ID_VIEWPORT_OBJ);
@@ -2755,14 +2853,14 @@ impl RayTracingStudio {
                     let imported = st.engine.import_obj_scene(&obj_clone, true);
                     let tris = st.engine.triangle_count();
                     st.realtime_playing = false;
-                    st.active_menu_set = 3;
+                    st.active_menu_set = 2;
                     st.active_workspace = StudioWorkspacePreset::RenderingLookDev;
                     (name, imported, tris)
                 };
                 self.dock.focus_document(DOCK_ID_VIEWPORT_3D);
                 self.dock.focus_left_tab(DOCK_ID_OUTLINER);
                 self.dock.focus_right_tab(DOCK_ID_ATTRIBUTE_EDITOR);
-                self.ribbon_bar.select_tab_index(3);
+                self.ribbon_bar.select_tab_index(2);
                 self.cmd_result_lbl
                     .set_foreground(Some(brush(STUDIO_LIVE_GREEN)));
                 self.cmd_result_lbl.set_text(Some(&format!(
@@ -2797,7 +2895,7 @@ impl RayTracingStudio {
                         c
                     };
                     st.nanite_camera = cam;
-                    st.active_menu_set = 5;
+                    st.active_menu_set = 3;
                     st.active_workspace = StudioWorkspacePreset::NaniteVirtualGeo;
                     let (vt, ic) = st
                         .nanite_engine
@@ -2808,7 +2906,7 @@ impl RayTracingStudio {
                 };
                 self.dock.focus_document(DOCK_ID_VIEWPORT_NANITE);
                 self.dock.focus_right_tab(DOCK_ID_ATTRIBUTE_EDITOR);
-                self.ribbon_bar.select_tab_index(5);
+                self.ribbon_bar.select_tab_index(3);
                 self.ae_grid_source.collapse_all();
                 self.ae_grid_source.expand(&IndexPath::new(3));
                 self.cmd_result_lbl
@@ -2821,46 +2919,57 @@ impl RayTracingStudio {
                 self.render_one_step(false);
             }
             StudioRibbonCommand::ApplyWorkspace(ws) => {
+                let target_tab = match ws {
+                    StudioWorkspacePreset::Classic3D
+                    | StudioWorkspacePreset::ModelingStandard
+                    | StudioWorkspacePreset::ExpertViewport => 0,
+                    StudioWorkspacePreset::RenderingLookDev => 2,
+                    StudioWorkspacePreset::NaniteVirtualGeo => 3,
+                    StudioWorkspacePreset::WavefrontObjStudio => 4,
+                    StudioWorkspacePreset::UiRayTracedEffects => 5,
+                };
                 {
                     let mut st = self.state.borrow_mut();
                     st.active_workspace = ws;
-                    if ws == StudioWorkspacePreset::NaniteVirtualGeo {
-                        st.active_menu_set = 5;
-                    } else if ws == StudioWorkspacePreset::WavefrontObjStudio {
-                        st.active_menu_set = 6;
-                    }
+                    st.active_menu_set = target_tab;
                 }
                 self.dock.apply_workspace(ws);
-                if ws == StudioWorkspacePreset::NaniteVirtualGeo {
-                    self.ribbon_bar.select_tab_index(5);
-                } else if ws == StudioWorkspacePreset::WavefrontObjStudio {
-                    self.ribbon_bar.select_tab_index(6);
+                self.ribbon_bar.select_tab_index(target_tab);
+                if ws == StudioWorkspacePreset::WavefrontObjStudio {
                     self.ae_grid_source.collapse_all();
                     self.ae_grid_source.expand(&IndexPath::new(4));
+                } else if ws == StudioWorkspacePreset::NaniteVirtualGeo {
+                    self.ae_grid_source.collapse_all();
+                    self.ae_grid_source.expand(&IndexPath::new(3));
                 }
                 self.refresh_chrome_states();
                 self.render_one_step(false);
             }
             StudioRibbonCommand::FocusRightDock(id) => {
                 self.dock.focus_right_tab(&id);
+                self.refresh_chrome_states();
             }
             StudioRibbonCommand::FocusLeftDock(id) => {
                 self.dock.focus_left_tab(&id);
+                self.refresh_chrome_states();
             }
             StudioRibbonCommand::FocusViewportDoc(id) => {
                 self.dock.focus_document(&id);
                 if id == DOCK_ID_VIEWPORT_NANITE {
+                    self.state.borrow_mut().active_menu_set = 3;
+                    self.ribbon_bar.select_tab_index(3);
+                } else if id == DOCK_ID_VIEWPORT_OBJ {
+                    self.state.borrow_mut().active_menu_set = 4;
+                    self.ribbon_bar.select_tab_index(4);
+                } else if id == DOCK_ID_VIEWPORT_UIFX {
                     self.state.borrow_mut().active_menu_set = 5;
                     self.ribbon_bar.select_tab_index(5);
-                } else if id == DOCK_ID_VIEWPORT_OBJ {
-                    self.state.borrow_mut().active_menu_set = 6;
-                    self.ribbon_bar.select_tab_index(6);
                 }
                 self.refresh_chrome_states();
                 self.render_one_step(false);
             }
             StudioRibbonCommand::SelectMenuSet(idx) => {
-                let clamped = idx.min(6);
+                let clamped = idx.min(5);
                 self.state.borrow_mut().active_menu_set = clamped;
                 self.ribbon_bar.select_tab_index(clamped);
                 self.refresh_chrome_states();
@@ -2877,27 +2986,26 @@ impl RayTracingStudio {
                         self.dock.focus_right_tab(DOCK_ID_RENDER_SETTINGS);
                         2
                     }
-                    "realtime_rt" => {
-                        self.dock.focus_document(DOCK_ID_VIEWPORT_3D);
-                        self.dock.focus_left_tab(DOCK_ID_CONTENT_BROWSER);
-                        3
-                    }
-                    "ui_rt_effects" => {
-                        self.dock.focus_document(DOCK_ID_VIEWPORT_UIFX);
-                        self.dock.focus_right_tab(DOCK_ID_ATTRIBUTE_EDITOR);
-                        4
-                    }
                     "nanite_geo" => {
                         self.dock.focus_document(DOCK_ID_VIEWPORT_NANITE);
                         self.dock.focus_right_tab(DOCK_ID_ATTRIBUTE_EDITOR);
-                        5
+                        self.ae_grid_source.collapse_all();
+                        self.ae_grid_source.expand(&IndexPath::new(3));
+                        3
                     }
                     "wavefront_obj" => {
                         self.dock.focus_document(DOCK_ID_VIEWPORT_OBJ);
                         self.dock.focus_right_tab(DOCK_ID_ATTRIBUTE_EDITOR);
                         self.ae_grid_source.collapse_all();
                         self.ae_grid_source.expand(&IndexPath::new(4));
-                        6
+                        4
+                    }
+                    "ui_rt_effects" => {
+                        self.dock.focus_document(DOCK_ID_VIEWPORT_UIFX);
+                        self.dock.focus_right_tab(DOCK_ID_ATTRIBUTE_EDITOR);
+                        self.ae_grid_source.collapse_all();
+                        self.ae_grid_source.expand(&IndexPath::new(2));
+                        5
                     }
                     _ => {
                         self.dock.focus_document(DOCK_ID_VIEWPORT_3D);
@@ -3055,6 +3163,7 @@ impl RayTracingStudio {
         tb_frame_btn: Ref<Button>,
         tb_fit_btn: Ref<Button>,
         cmd_run_btn: Ref<Button>,
+        cmd_help_btn: Ref<Button>,
         uifx_ior_sl: Ref<Slider>,
         uifx_disp_sl: Ref<Slider>,
         uifx_rough_sl: Ref<Slider>,
@@ -3168,13 +3277,14 @@ impl RayTracingStudio {
             });
         }
 
-        // Content Browser scene cards
-        for (preset, btn) in &self.scene_browser_buttons {
+        // Modeling Toolkit Snap to Grid checkbox
+        {
             let s = Rc::downgrade(self);
-            let p = *preset;
-            btn.click(move |_, _| {
-                if let Some(studio) = s.upgrade() {
-                    studio.load_preset_scene(p);
+            self.mtk_snap_cb.click(move |_, _| {
+                if let Some(studio) = s.upgrade()
+                    && !studio.syncing_controls.get()
+                {
+                    studio.handle_ribbon_command(StudioRibbonCommand::ToggleSnapGrid);
                 }
             });
         }
@@ -3240,6 +3350,7 @@ impl RayTracingStudio {
             self.ae_node_tab_btn.click(move |_, _| {
                 if let Some(studio) = s.upgrade() {
                     studio.dock.focus_right_tab(DOCK_ID_CHANNEL_BOX);
+                    studio.refresh_chrome_states();
                 }
             });
         }
@@ -3685,16 +3796,7 @@ impl RayTracingStudio {
         wire_uifx_slider!(uifx_bevel_sl, self.uifx_bevel_lbl, bevel);
         wire_uifx_slider!(uifx_gi_sl, self.uifx_gi_lbl, gi_intensity);
 
-        // Nanite Virtualized Geometry Scene, View Mode, Thresholds & Culling Toggles
-        for (p, btn) in &self.nanite_scene_buttons {
-            let s = Rc::downgrade(self);
-            let preset = *p;
-            btn.click(move |_, _| {
-                if let Some(studio) = s.upgrade() {
-                    studio.handle_ribbon_command(StudioRibbonCommand::LoadNaniteScene(preset));
-                }
-            });
-        }
+        // Nanite Virtualized Geometry View Mode, Thresholds & Culling Toggles
         for (m, btn) in &self.nanite_vis_buttons {
             let s = Rc::downgrade(self);
             let mode = *m;
@@ -3781,21 +3883,12 @@ impl RayTracingStudio {
             });
         }
 
-        // Wavefront OBJ / MTL Import, Samples, Shading Modes, Overlays & Cross-Engine Pipeline
+        // Wavefront OBJ / MTL Import, Shading Modes, Overlays & Cross-Engine Pipeline
         {
             let s = Rc::downgrade(self);
             obj_import_btn.click(move |_, _| {
                 if let Some(studio) = s.upgrade() {
                     studio.handle_ribbon_command(StudioRibbonCommand::ImportObjFileDialog);
-                }
-            });
-        }
-        for (p, btn) in &self.obj_sample_buttons {
-            let s = Rc::downgrade(self);
-            let preset = *p;
-            btn.click(move |_, _| {
-                if let Some(studio) = s.upgrade() {
-                    studio.handle_ribbon_command(StudioRibbonCommand::LoadObjSample(preset));
                 }
             });
         }
@@ -4029,6 +4122,14 @@ impl RayTracingStudio {
         }
         {
             let s = Rc::downgrade(self);
+            cmd_help_btn.click(move |_, _| {
+                if let Some(studio) = s.upgrade() {
+                    studio.handle_ribbon_command(StudioRibbonCommand::ShowHelp);
+                }
+            });
+        }
+        {
+            let s = Rc::downgrade(self);
             self.cmd_input.add_handler(
                 InputElement::key_down_event(),
                 move |_, e: &KeyEventArgs| {
@@ -4069,6 +4170,14 @@ impl RayTracingStudio {
 
     fn wire_viewport_3d_interaction(self: &Rc<Self>) {
         let stage = self.viewport_3d_stage.clone();
+        // Suppress default ContextRequested popup so RMB-drag dolly never accidentally pops the menu;
+        // clean quick right-clicks open `self.viewport_context_menu` explicitly on pointer release.
+        stage.add_handler(
+            InputElement::context_requested_event(),
+            move |_, e: &ContextRequestedEventArgs| {
+                e.set_handled(true);
+            },
+        );
         {
             let s = Rc::downgrade(self);
             stage.add_handler(
@@ -4238,20 +4347,26 @@ impl RayTracingStudio {
                     let bounds = studio.viewport_3d_stage.bounds();
                     let mods = e.key_modifiers();
 
-                    let was_click = {
+                    let (was_left_click, was_right_click) = {
                         let Ok(mut st) = studio.state.try_borrow_mut() else {
                             e.pointer().capture(None);
                             return;
                         };
-                        let click = st.drag_action != DragAction::None && !st.drag_moved;
+                        let right_click = st.drag_action == DragAction::Dolly && !st.drag_moved;
+                        let left_click = st.drag_action != DragAction::None
+                            && st.drag_action != DragAction::Dolly
+                            && !st.drag_moved;
                         st.drag_action = DragAction::None;
                         st.press_pos = None;
                         st.last_pointer = None;
-                        click
+                        (left_click, right_click)
                     };
                     e.pointer().capture(None);
 
-                    if was_click && bounds.width > 10.0 && bounds.height > 10.0 {
+                    if was_right_click {
+                        let stage_ctrl: Ref<Control> = studio.viewport_3d_stage.clone().upcast();
+                        studio.viewport_context_menu.open_at(Some(&stage_ctrl));
+                    } else if was_left_click && bounds.width > 10.0 && bounds.height > 10.0 {
                         studio.handle_viewport_click(
                             pt.position.x as f32,
                             pt.position.y as f32,
@@ -4880,6 +4995,8 @@ impl RayTracingStudio {
             realtime_playing,
             paused,
             cur_preset,
+            cur_obj_preset,
+            cur_nanite_preset,
             tier_support,
             backend_preference,
             width,
@@ -4914,6 +5031,8 @@ impl RayTracingStudio {
                 st.realtime_playing,
                 st.paused,
                 st.engine.current_preset(),
+                st.obj_preset,
+                st.nanite_preset,
                 tier_support,
                 st.config.backend_preference,
                 st.config.width,
@@ -4923,10 +5042,13 @@ impl RayTracingStudio {
             )
         };
 
+        let active_left_dock = self.dock.active_left_dock_id();
+        let active_right_dock = self.dock.active_right_dock_id();
+
         {
             let _sync = CellBoolGuard::enter(&self.syncing_controls);
 
-            // Sync Top Status Line & Main Menu check/radio states
+            // Sync Top Status Line, right-edge panel toggles, and Main/`Samples` Menu check/radio states
             self.header_bars.sync_state(
                 active_menu_set as i32,
                 active_workspace,
@@ -4942,6 +5064,12 @@ impl RayTracingStudio {
                 enable_ao,
                 ipr_scaling,
                 paused,
+                &active_left_dock,
+                &active_right_dock,
+                cur_preset,
+                cur_obj_preset,
+                cur_nanite_preset,
+                cur_fx,
             );
 
             // Sync Viewport Icon Toolbar, Panel Menu checkmarks & Camera Orientation Pill
@@ -4960,7 +5088,7 @@ impl RayTracingStudio {
                 fov_deg,
             );
 
-            // Sync Left Tool Box active tool highlight
+            // Sync Left Tool Box active tool & active workspace highlights
             for (tool, btn) in &self.toolbox_buttons {
                 btn.set_background(Some(brush(if *tool == active_tool {
                     STUDIO_ACCENT
@@ -4968,6 +5096,23 @@ impl RayTracingStudio {
                     STUDIO_BTN_IDLE
                 })));
             }
+            for (ws, btn) in &self.tb_workspace_buttons {
+                btn.set_background(Some(brush(if *ws == active_workspace {
+                    STUDIO_ACCENT
+                } else {
+                    STUDIO_BTN_IDLE
+                })));
+            }
+
+            // Sync Modeling Toolkit active tool & snap checkbox
+            for (tool, btn) in &self.mtk_tool_buttons {
+                btn.set_background(Some(brush(if *tool == active_tool {
+                    STUDIO_ACCENT
+                } else {
+                    STUDIO_BTN_IDLE
+                })));
+            }
+            self.mtk_snap_cb.set_is_checked(Some(snap_to_grid));
 
             // Sync Ribbon Camera Preset toggles
             for (v, t) in &self.ribbon_bar.view_toggles {
@@ -4984,15 +5129,6 @@ impl RayTracingStudio {
                 .set_is_checked(Some(realtime_playing));
             self.ribbon_bar.pause_toggle.set_is_checked(Some(paused));
             self.timeline.set_playing(realtime_playing);
-
-            // Sync Content Browser scene highlight
-            for (preset, btn) in &self.scene_browser_buttons {
-                btn.set_background(Some(brush(if *preset == cur_preset {
-                    STUDIO_ACCENT
-                } else {
-                    STUDIO_PANEL_ALT
-                })));
-            }
 
             // Sync Render Settings tier / resolution / tone buttons & Ribbon toggles
             let is_supported = |p: RayTracingBackendPreference| {
@@ -5052,9 +5188,8 @@ impl RayTracingStudio {
                 t.set_is_checked(Some(*m == cur_fx));
             }
 
-            // Sync Nanite Virtualized Geometry scene / view mode / culling toggles
+            // Sync Nanite Virtualized Geometry view mode / culling toggles
             if let Ok(st) = self.state.try_borrow() {
-                let np = st.nanite_preset;
                 let nv = st.nanite_config.vis_mode;
                 let n_freeze = st.nanite_config.freeze_culling_camera;
                 let n_hiz = st.nanite_config.enable_hiz_occlusion;
@@ -5062,16 +5197,6 @@ impl RayTracingStudio {
                 let n_orbit = st.nanite_auto_orbit;
                 drop(st);
 
-                for (p, btn) in &self.nanite_scene_buttons {
-                    btn.set_background(Some(brush(if *p == np {
-                        STUDIO_ACCENT
-                    } else {
-                        STUDIO_BTN_IDLE
-                    })));
-                }
-                for (p, t) in &self.ribbon_bar.nanite_scene_toggles {
-                    t.set_is_checked(Some(*p == np));
-                }
                 for (m, btn) in &self.nanite_vis_buttons {
                     btn.set_background(Some(brush(if *m == nv {
                         STUDIO_ACCENT
@@ -5097,9 +5222,8 @@ impl RayTracingStudio {
                 self.nanite_orbit_cb.set_is_checked(Some(n_orbit));
             }
 
-            // Sync Wavefront OBJ / MTL sample, shading mode, and overlay toggles
+            // Sync Wavefront OBJ / MTL shading mode and overlay toggles
             if let Ok(st) = self.state.try_borrow() {
-                let op = st.obj_preset;
                 let om = st.obj_config.mode;
                 let o_curves = st.obj_config.show_curves_and_lines;
                 let o_points = st.obj_config.show_points;
@@ -5107,16 +5231,6 @@ impl RayTracingStudio {
                 let o_orbit = st.obj_auto_orbit;
                 drop(st);
 
-                for (p, btn) in &self.obj_sample_buttons {
-                    btn.set_background(Some(brush(if *p == op {
-                        STUDIO_ACCENT
-                    } else {
-                        STUDIO_BTN_IDLE
-                    })));
-                }
-                for (p, t) in &self.ribbon_bar.obj_sample_toggles {
-                    t.set_is_checked(Some(*p == op));
-                }
                 for (m, btn) in &self.obj_mode_buttons {
                     btn.set_background(Some(brush(if *m == om {
                         STUDIO_ACCENT

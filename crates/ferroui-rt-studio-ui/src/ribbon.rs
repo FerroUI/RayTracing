@@ -24,12 +24,12 @@ use ferroui_rt_ui_effects::UiRayTracingEffectMode;
 use ferroui_theme_studio::icons::{
     ICON_CAMERA, ICON_DELETE, ICON_DROP_GROUND, ICON_DUPLICATE, ICON_FRAME_ALL,
     ICON_FRAME_SELECTED, ICON_NANITE_CLUSTER, ICON_NANITE_FREEZE, ICON_NANITE_HIZ, ICON_NANITE_LOD,
-    ICON_NANITE_SCENE, ICON_OBJ_CURVES, ICON_OBJ_IMPORT, ICON_OBJ_MESH, ICON_OBJ_SEND_NANITE,
-    ICON_OBJ_SEND_RT, ICON_OBJ_WIREFRAME, ICON_PAUSE, ICON_POINT_LIGHT, ICON_PRIM_BEVEL,
-    ICON_PRIM_CAPSULE, ICON_PRIM_CONE, ICON_PRIM_CUBE, ICON_PRIM_CYLINDER, ICON_PRIM_PRISM,
-    ICON_PRIM_SPHERE, ICON_PRIM_TORUS, ICON_RENDER_IPR, ICON_RESET, ICON_RESOLUTION, ICON_RT_TIER,
-    ICON_SCENE_STAGE, ICON_SHADER_BALL, ICON_SMOOTH, ICON_SUN_RIG, ICON_T_PLAY, ICON_TONE_MAP,
-    ICON_TURNTABLE, ICON_UI_RT_FX, ribbon_vector_icon,
+    ICON_OBJ_CURVES, ICON_OBJ_IMPORT, ICON_OBJ_MESH, ICON_OBJ_SEND_NANITE, ICON_OBJ_SEND_RT,
+    ICON_OBJ_WIREFRAME, ICON_PAUSE, ICON_POINT_LIGHT, ICON_PRIM_BEVEL, ICON_PRIM_CAPSULE,
+    ICON_PRIM_CONE, ICON_PRIM_CUBE, ICON_PRIM_CYLINDER, ICON_PRIM_PRISM, ICON_PRIM_SPHERE,
+    ICON_PRIM_TORUS, ICON_RENDER_IPR, ICON_RESET, ICON_RESOLUTION, ICON_RT_TIER, ICON_SHADER_BALL,
+    ICON_SMOOTH, ICON_SUN_RIG, ICON_T_PLAY, ICON_TONE_MAP, ICON_TURNTABLE, ICON_UI_RT_FX,
+    ribbon_vector_icon,
 };
 use progpu::ray_tracing::{RayTracingBackendPreference, RayTracingToneMapping};
 use std::rc::Rc;
@@ -105,12 +105,10 @@ pub struct StudioRibbonBar {
     pub res_toggles: Vec<(u32, u32, Ref<RibbonToggleButton>)>,
     pub tone_toggles: Vec<(RayTracingToneMapping, Ref<RibbonToggleButton>)>,
     pub uifx_toggles: Vec<(UiRayTracingEffectMode, Ref<RibbonToggleButton>)>,
-    pub nanite_scene_toggles: Vec<(NanitePresetScene, Ref<RibbonToggleButton>)>,
     pub nanite_vis_toggles: Vec<(NaniteVisualizationMode, Ref<RibbonToggleButton>)>,
     pub nanite_freeze_toggle: Ref<RibbonToggleButton>,
     pub nanite_hiz_toggle: Ref<RibbonToggleButton>,
     pub nanite_orbit_toggle: Ref<RibbonToggleButton>,
-    pub obj_sample_toggles: Vec<(ObjSamplePreset, Ref<RibbonToggleButton>)>,
     pub obj_mode_toggles: Vec<(ObjRenderMode, Ref<RibbonToggleButton>)>,
     pub obj_curves_toggle: Ref<RibbonToggleButton>,
     pub obj_points_toggle: Ref<RibbonToggleButton>,
@@ -522,78 +520,13 @@ impl StudioRibbonBar {
         ribbon.tabs().add(Some(tab_render));
 
         // =====================================================================
-        // TAB 4: Real-Time RT
-        // =====================================================================
-        let tab_rt = RibbonTab::new();
-        tab_rt.set_id(Some("realtime_rt".to_owned()));
-        tab_rt.set_header(Some("Real-Time RT".to_owned()));
-
-        let g_scenes = make_group("Curated 3D Studio Scenes", 0);
-        for preset in StudioPresetScene::ALL {
-            g_scenes.items().add(Some(
-                make_button(
-                    &format!("scene_{:?}", preset),
-                    preset.title(),
-                    ICON_SCENE_STAGE,
-                    RibbonItemSize::Medium,
-                    true,
-                    StudioRibbonCommand::LoadScene(preset),
-                    &dispatch,
-                )
-                .upcast::<Control>(),
-            ));
-        }
-        tab_rt.groups().add(Some(g_scenes));
-        ribbon.tabs().add(Some(tab_rt));
-
-        // =====================================================================
-        // TAB 5: UI RT Effects
-        // =====================================================================
-        let tab_uifx = RibbonTab::new();
-        tab_uifx.set_id(Some("ui_rt_effects".to_owned()));
-        tab_uifx.set_header(Some("UI RT Effects".to_owned()));
-
-        let g_fx = make_group("Real-Time GPU Ray-Traced UI Shaders", 0);
-        let mut uifx_toggles = Vec::new();
-        for mode in UiRayTracingEffectMode::ALL {
-            let t = make_toggle(
-                &format!("uifx_{:?}", mode),
-                mode.title(),
-                ICON_UI_RT_FX,
-                RibbonItemSize::Medium,
-                StudioRibbonCommand::SelectUiFxMode(mode),
-                &dispatch,
-            );
-            g_fx.items().add(Some(t.clone().upcast::<Control>()));
-            uifx_toggles.push((mode, t));
-        }
-        tab_uifx.groups().add(Some(g_fx));
-        ribbon.tabs().add(Some(tab_uifx));
-
-        // =====================================================================
-        // TAB 6: Nanite Virtual Geo (100M+ Micropolygon Virtualized Geometry)
+        // TAB 4: Nanite 100M+ (Streamlined Virtualized Geometry Tools; scenes in `Samples` menu)
         // =====================================================================
         let tab_nanite = RibbonTab::new();
         tab_nanite.set_id(Some("nanite_geo".to_owned()));
         tab_nanite.set_header(Some("Nanite 100M+".to_owned()));
 
-        let g_n_scenes = make_group("Virtualized Scenes", 0);
-        let mut nanite_scene_toggles = Vec::new();
-        for preset in NanitePresetScene::ALL {
-            let t = make_toggle(
-                &format!("nanite_scene_{:?}", preset),
-                preset.title(),
-                ICON_NANITE_SCENE,
-                RibbonItemSize::Medium,
-                StudioRibbonCommand::LoadNaniteScene(preset),
-                &dispatch,
-            );
-            g_n_scenes.items().add(Some(t.clone().upcast::<Control>()));
-            nanite_scene_toggles.push((preset, t));
-        }
-        tab_nanite.groups().add(Some(g_n_scenes));
-
-        let g_n_vis = make_group("Nanite View Mode", 1);
+        let g_n_vis = make_group("Nanite View Mode", 0);
         let mut nanite_vis_toggles = Vec::new();
         for mode in [
             NaniteVisualizationMode::LitPbr,
@@ -622,7 +555,7 @@ impl StudioRibbonBar {
         }
         tab_nanite.groups().add(Some(g_n_vis));
 
-        let g_n_cull = make_group("GPU Culling", 2);
+        let g_n_cull = make_group("GPU Culling", 1);
         let nanite_freeze_toggle = make_toggle(
             "nanite_freeze",
             "Freeze",
@@ -672,13 +605,13 @@ impl StudioRibbonBar {
         ribbon.tabs().add(Some(tab_nanite));
 
         // =====================================================================
-        // TAB 7: Wavefront OBJ (Full OBJ/MTL + NURBS + wgpu PBR -> RT & Nanite)
+        // TAB 5: Wavefront OBJ (Pure Production Tools; showcase assets in `Samples` menu)
         // =====================================================================
         let tab_obj = RibbonTab::new();
         tab_obj.set_id(Some("wavefront_obj".to_owned()));
         tab_obj.set_header(Some("Wavefront OBJ".to_owned()));
 
-        let g_obj_src = make_group("Import & Samples", 0);
+        let g_obj_src = make_group("Asset", 0);
         g_obj_src.items().add(Some(
             make_button(
                 "obj_import_file",
@@ -691,28 +624,6 @@ impl StudioRibbonBar {
             )
             .upcast::<Control>(),
         ));
-        let mut obj_sample_toggles = Vec::new();
-        for (preset, short_lbl) in [
-            (ObjSamplePreset::PbrMaterialShowcase, "PBR"),
-            (ObjSamplePreset::NurbsVaseAndCurves, "NURBS"),
-            (ObjSamplePreset::ArchitecturalPavilion, "Arch"),
-            (ObjSamplePreset::SculptedHighPolyNanite, "32K"),
-        ] {
-            let icon = match preset {
-                ObjSamplePreset::NurbsVaseAndCurves => ICON_OBJ_CURVES,
-                _ => ICON_OBJ_MESH,
-            };
-            let t = make_toggle(
-                &format!("obj_sample_{:?}", preset),
-                short_lbl,
-                icon,
-                RibbonItemSize::Medium,
-                StudioRibbonCommand::LoadObjSample(preset),
-                &dispatch,
-            );
-            g_obj_src.items().add(Some(t.clone().upcast::<Control>()));
-            obj_sample_toggles.push((preset, t));
-        }
         tab_obj.groups().add(Some(g_obj_src));
 
         let g_obj_view = make_group("wgpu PBR & Overlays", 1);
@@ -820,6 +731,30 @@ impl StudioRibbonBar {
         tab_obj.groups().add(Some(g_obj_pipe));
         ribbon.tabs().add(Some(tab_obj));
 
+        // =====================================================================
+        // TAB 6: UI Optics (GPU Ray-Traced UI Shader Controls)
+        // =====================================================================
+        let tab_uifx = RibbonTab::new();
+        tab_uifx.set_id(Some("ui_rt_effects".to_owned()));
+        tab_uifx.set_header(Some("UI Optics".to_owned()));
+
+        let g_fx = make_group("Optical Shader", 0);
+        let mut uifx_toggles = Vec::new();
+        for mode in UiRayTracingEffectMode::ALL {
+            let t = make_toggle(
+                &format!("uifx_{:?}", mode),
+                mode.title(),
+                ICON_UI_RT_FX,
+                RibbonItemSize::Medium,
+                StudioRibbonCommand::SelectUiFxMode(mode),
+                &dispatch,
+            );
+            g_fx.items().add(Some(t.clone().upcast::<Control>()));
+            uifx_toggles.push((mode, t));
+        }
+        tab_uifx.groups().add(Some(g_fx));
+        ribbon.tabs().add(Some(tab_uifx));
+
         // Sync active workspace/menu-set when switching Ribbon tabs
         {
             let cb = dispatch.clone();
@@ -843,12 +778,10 @@ impl StudioRibbonBar {
             res_toggles,
             tone_toggles,
             uifx_toggles,
-            nanite_scene_toggles,
             nanite_vis_toggles,
             nanite_freeze_toggle,
             nanite_hiz_toggle,
             nanite_orbit_toggle,
-            obj_sample_toggles,
             obj_mode_toggles,
             obj_curves_toggle,
             obj_points_toggle,
@@ -860,15 +793,14 @@ impl StudioRibbonBar {
         }
     }
 
-    /// Programmatically select a shelf tab by index (`0..7`).
+    /// Programmatically select a shelf tab by index (`0..6`).
     pub fn select_tab_index(&self, idx: usize) {
         let id = match idx {
             1 => "shading",
             2 => "rendering",
-            3 => "realtime_rt",
-            4 => "ui_rt_effects",
-            5 => "nanite_geo",
-            6 => "wavefront_obj",
+            3 => "nanite_geo",
+            4 => "wavefront_obj",
+            5 => "ui_rt_effects",
             _ => "poly_modeling",
         };
         self.ribbon.set_selected_tab_id(Some(id.to_owned()));

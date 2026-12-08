@@ -290,7 +290,7 @@ impl StudioViewportChrome {
         add_menu_item(
             &m_panels,
             menu_leaf_item(
-                "UI Ray-Traced Effects Lab",
+                "UI Optics Viewport",
                 None,
                 fs,
                 StudioRibbonCommand::FocusViewportDoc(DOCK_ID_VIEWPORT_UIFX.to_owned()),
