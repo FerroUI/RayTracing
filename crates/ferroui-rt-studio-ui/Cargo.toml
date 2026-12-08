@@ -17,6 +17,7 @@ ferrodock-model-reactiveui-ferro = { workspace = true }
 ferroribbon = { workspace = true }
 ferroribbon-core = { workspace = true }
 ferroui-theme-studio = { workspace = true }
+ferroui-nanite = { workspace = true }
 ferroui-rt-core = { workspace = true }
 ferroui-rt-engine = { workspace = true }
 ferroui-rt-ui-effects = { workspace = true }

@@ -57,6 +57,61 @@ export function installRayTracingWebGpuBridge() {
         uiNextSlot: 0,
         uiLatestFrame: null,
         uiLatestMs: 0,
+
+        // Nanite Virtualized Micropolygon Geometry resources (10-pass indirect compute!)
+        nanite: {
+            shaders: null,
+            ready: false,
+            bglCull: null,
+            bglRaster: null,
+            bglHiz: null,
+            bglShade: null,
+            pipeReset: null,
+            pipeCullInstances: null,
+            pipeCullClusters: null,
+            pipeClear: null,
+            pipeSwDepth: null,
+            pipeSwVis: null,
+            pipeHwDepth: null,
+            pipeHwVis: null,
+            pipeHiz: null,
+            pipeShade: null,
+            uniformBuf: null,
+            hizParamsBuf: null,
+            visInstancesBuf: null,
+            visClustersBuf: null,
+            countersBuf: null,
+            indirectArgsBuf: null,
+            cullIndirectBuf: null,
+            instancesBuf: null,
+            clustersBuf: null,
+            verticesBuf: null,
+            indicesBuf: null,
+            instanceCount: 0,
+            depthBuf: null,
+            visBuf: null,
+            overdrawBuf: null,
+            hizBuf: null,
+            outputTex: null,
+            outputView: null,
+            width: 0,
+            height: 0,
+            paddedRow: 0,
+            hizMipDims: [],
+            bgCull: null,
+            bgRaster: null,
+            bgHiz: null,
+            bgShade: null,
+            slots: [
+                { rgba: null, cnt: null, busy: false },
+                { rgba: null, cnt: null, busy: false },
+            ],
+            nextSlot: 0,
+            latestFrame: null,
+            latestCounters: null,
+            latestMs: 0,
+            pendingScene: null,
+        },
     };
 
     function createStorageBuffer(bytes) {
@@ -256,6 +311,7 @@ export function installRayTracingWebGpuBridge() {
                 uploadSceneBuffers(s.bvh, s.tris, s.mats, s.lights);
             }
             initUiEffectPipeline();
+            initNanitePipeline();
         } catch (err) {
             console.warn("ProGPU Browser WebGPU RT fallback to CPU:", err);
             state.failed = true;
@@ -454,4 +510,454 @@ export function installRayTracingWebGpuBridge() {
     };
 
     globalThis.progpuRtUiEffectLastMs = () => state.uiLatestMs;
+
+    // --- Nanite Virtualized Geometry Browser WebGPU Bridge ---
+    const HIZ_STRIDE = 256;
+    const MAX_HIZ_MIPS = 14;
+
+    function rebuildNaniteBindGroups() {
+        const n = state.nanite;
+        if (!n.ready || !n.instancesBuf || !n.outputView) {
+            n.bgCull = null;
+            n.bgRaster = null;
+            n.bgHiz = null;
+            n.bgShade = null;
+            return;
+        }
+        const dev = state.device;
+        n.bgCull = dev.createBindGroup({
+            layout: n.bglCull,
+            entries: [
+                { binding: 0, resource: { buffer: n.uniformBuf } },
+                { binding: 1, resource: { buffer: n.instancesBuf } },
+                { binding: 2, resource: { buffer: n.clustersBuf } },
+                { binding: 3, resource: { buffer: n.hizBuf } },
+                { binding: 4, resource: { buffer: n.visInstancesBuf } },
+                { binding: 5, resource: { buffer: n.visClustersBuf } },
+                { binding: 6, resource: { buffer: n.countersBuf } },
+                { binding: 7, resource: { buffer: n.indirectArgsBuf } },
+            ],
+        });
+        n.bgRaster = dev.createBindGroup({
+            layout: n.bglRaster,
+            entries: [
+                { binding: 0, resource: { buffer: n.uniformBuf } },
+                { binding: 1, resource: { buffer: n.instancesBuf } },
+                { binding: 2, resource: { buffer: n.clustersBuf } },
+                { binding: 3, resource: { buffer: n.verticesBuf } },
+                { binding: 4, resource: { buffer: n.indicesBuf } },
+                { binding: 5, resource: { buffer: n.visClustersBuf } },
+                { binding: 6, resource: { buffer: n.depthBuf } },
+                { binding: 7, resource: { buffer: n.visBuf } },
+                { binding: 8, resource: { buffer: n.overdrawBuf } },
+            ],
+        });
+        n.bgHiz = dev.createBindGroup({
+            layout: n.bglHiz,
+            entries: [
+                { binding: 0, resource: { buffer: n.hizParamsBuf, offset: 0, size: 32 } },
+                { binding: 1, resource: { buffer: n.depthBuf } },
+                { binding: 2, resource: { buffer: n.hizBuf } },
+            ],
+        });
+        n.bgShade = dev.createBindGroup({
+            layout: n.bglShade,
+            entries: [
+                { binding: 0, resource: { buffer: n.uniformBuf } },
+                { binding: 1, resource: { buffer: n.instancesBuf } },
+                { binding: 2, resource: { buffer: n.clustersBuf } },
+                { binding: 3, resource: { buffer: n.verticesBuf } },
+                { binding: 4, resource: { buffer: n.indicesBuf } },
+                { binding: 5, resource: { buffer: n.visClustersBuf } },
+                { binding: 6, resource: { buffer: n.depthBuf } },
+                { binding: 7, resource: { buffer: n.visBuf } },
+                { binding: 8, resource: { buffer: n.overdrawBuf } },
+                { binding: 9, resource: n.outputView },
+            ],
+        });
+    }
+
+    function uploadNaniteSceneBuffers(instBytes, clustBytes, vertBytes, idxBytes, instCount) {
+        const n = state.nanite;
+        n.instancesBuf?.destroy();
+        n.clustersBuf?.destroy();
+        n.verticesBuf?.destroy();
+        n.indicesBuf?.destroy();
+        n.instancesBuf = createStorageBuffer(instBytes).buf;
+        n.clustersBuf = createStorageBuffer(clustBytes).buf;
+        n.verticesBuf = createStorageBuffer(vertBytes).buf;
+        n.indicesBuf = createStorageBuffer(idxBytes).buf;
+        n.instanceCount = instCount >>> 0;
+        n.latestFrame = null;
+        n.latestCounters = null;
+        rebuildNaniteBindGroups();
+    }
+
+    function ensureNaniteTarget(width, height) {
+        const n = state.nanite;
+        if (n.width === width && n.height === height && n.outputTex) return;
+        const dev = state.device;
+        n.depthBuf?.destroy();
+        n.visBuf?.destroy();
+        n.overdrawBuf?.destroy();
+        n.hizBuf?.destroy();
+        n.outputTex?.destroy();
+        for (const slot of n.slots) {
+            if (slot.rgba && !slot.busy) slot.rgba.destroy();
+            if (slot.cnt && !slot.busy) slot.cnt.destroy();
+            slot.rgba = null;
+            slot.cnt = null;
+            slot.busy = false;
+        }
+        n.width = width;
+        n.height = height;
+        n.paddedRow = Math.ceil((width * 4) / 256) * 256;
+        const pxBytes = width * height * 4;
+        n.depthBuf = dev.createBuffer({ size: pxBytes, usage: GPUBufferUsage.STORAGE });
+        n.visBuf = dev.createBuffer({ size: pxBytes, usage: GPUBufferUsage.STORAGE });
+        n.overdrawBuf = dev.createBuffer({ size: pxBytes, usage: GPUBufferUsage.STORAGE });
+
+        const hizW = Math.max(1, width >> 1);
+        const hizH = Math.max(1, height >> 1);
+        n.hizMipDims = [];
+        let mw = hizW;
+        let mh = hizH;
+        let totalTexels = 0;
+        let prevW = width;
+        let prevH = height;
+        let prevOff = 0;
+        const paramsBlob = new Uint32Array((HIZ_STRIDE / 4) * MAX_HIZ_MIPS);
+        for (let mip = 0; mip < MAX_HIZ_MIPS; mip++) {
+            const dstOff = totalTexels;
+            const base = mip * (HIZ_STRIDE / 4);
+            paramsBlob[base + 0] = prevW;
+            paramsBlob[base + 1] = prevH;
+            paramsBlob[base + 2] = mw;
+            paramsBlob[base + 3] = mh;
+            paramsBlob[base + 4] = prevOff;
+            paramsBlob[base + 5] = dstOff;
+            paramsBlob[base + 6] = mip === 0 ? 1 : 0;
+            paramsBlob[base + 7] = 0;
+            n.hizMipDims.push([mw, mh]);
+            totalTexels += mw * mh;
+            prevW = mw;
+            prevH = mh;
+            prevOff = dstOff;
+            if (mw === 1 && mh === 1) break;
+            mw = Math.max(1, mw >> 1);
+            mh = Math.max(1, mh >> 1);
+        }
+        state.queue.writeBuffer(n.hizParamsBuf, 0, paramsBlob);
+        n.hizBuf = dev.createBuffer({
+            size: Math.max(64, totalTexels * 4),
+            usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+        });
+        n.outputTex = dev.createTexture({
+            size: [width, height, 1],
+            format: "rgba8unorm",
+            usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC,
+        });
+        n.outputView = n.outputTex.createView();
+        for (const slot of n.slots) {
+            slot.rgba = dev.createBuffer({
+                size: n.paddedRow * height,
+                usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+            });
+            slot.cnt = dev.createBuffer({
+                size: 64,
+                usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+            });
+        }
+        rebuildNaniteBindGroups();
+    }
+
+    function initNanitePipeline() {
+        const n = state.nanite;
+        if (!state.ready || !n.shaders || n.ready) return;
+        try {
+            const dev = state.device;
+            const b = (binding, type, hasDynamicOffset = false) => ({
+                binding,
+                visibility: GPUShaderStage.COMPUTE,
+                buffer: { type, hasDynamicOffset },
+            });
+            n.bglCull = dev.createBindGroupLayout({
+                entries: [
+                    b(0, "uniform"),
+                    b(1, "read-only-storage"),
+                    b(2, "read-only-storage"),
+                    b(3, "read-only-storage"),
+                    b(4, "storage"),
+                    b(5, "storage"),
+                    b(6, "storage"),
+                    b(7, "storage"),
+                ],
+            });
+            n.bglRaster = dev.createBindGroupLayout({
+                entries: [
+                    b(0, "uniform"),
+                    b(1, "read-only-storage"),
+                    b(2, "read-only-storage"),
+                    b(3, "read-only-storage"),
+                    b(4, "read-only-storage"),
+                    b(5, "read-only-storage"),
+                    b(6, "storage"),
+                    b(7, "storage"),
+                    b(8, "storage"),
+                ],
+            });
+            n.bglHiz = dev.createBindGroupLayout({
+                entries: [
+                    b(0, "uniform", true),
+                    b(1, "read-only-storage"),
+                    b(2, "storage"),
+                ],
+            });
+            n.bglShade = dev.createBindGroupLayout({
+                entries: [
+                    b(0, "uniform"),
+                    b(1, "read-only-storage"),
+                    b(2, "read-only-storage"),
+                    b(3, "read-only-storage"),
+                    b(4, "read-only-storage"),
+                    b(5, "read-only-storage"),
+                    b(6, "read-only-storage"),
+                    b(7, "read-only-storage"),
+                    b(8, "read-only-storage"),
+                    {
+                        binding: 9,
+                        visibility: GPUShaderStage.COMPUTE,
+                        storageTexture: {
+                            access: "write-only",
+                            format: "rgba8unorm",
+                            viewDimension: "2d",
+                        },
+                    },
+                ],
+            });
+
+            const modCull = dev.createShaderModule({ code: n.shaders.cull });
+            const modRaster = dev.createShaderModule({ code: n.shaders.raster });
+            const modHiz = dev.createShaderModule({ code: n.shaders.hiz });
+            const modShade = dev.createShaderModule({ code: n.shaders.shade });
+
+            const plCull = dev.createPipelineLayout({ bindGroupLayouts: [n.bglCull] });
+            const plRaster = dev.createPipelineLayout({ bindGroupLayouts: [n.bglRaster] });
+            const plHiz = dev.createPipelineLayout({ bindGroupLayouts: [n.bglHiz] });
+            const plShade = dev.createPipelineLayout({ bindGroupLayouts: [n.bglShade] });
+
+            const mk = (layout, module, entryPoint) =>
+                dev.createComputePipeline({ layout, compute: { module, entryPoint } });
+
+            n.pipeReset = mk(plCull, modCull, "cs_reset_counters");
+            n.pipeCullInstances = mk(plCull, modCull, "cs_cull_instances");
+            n.pipeCullClusters = mk(plCull, modCull, "cs_cull_clusters");
+            n.pipeClear = mk(plRaster, modRaster, "cs_clear_targets");
+            n.pipeSwDepth = mk(plRaster, modRaster, "cs_sw_rasterize_depth");
+            n.pipeSwVis = mk(plRaster, modRaster, "cs_sw_rasterize_vis");
+            n.pipeHwDepth = mk(plRaster, modRaster, "cs_hw_rasterize_depth");
+            n.pipeHwVis = mk(plRaster, modRaster, "cs_hw_rasterize_vis");
+            n.pipeHiz = mk(plHiz, modHiz, "cs_build_hiz");
+            n.pipeShade = mk(plShade, modShade, "cs_shade_visbuffer");
+
+            n.uniformBuf = dev.createBuffer({
+                size: 384,
+                usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+            });
+            n.hizParamsBuf = dev.createBuffer({
+                size: HIZ_STRIDE * MAX_HIZ_MIPS,
+                usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+            });
+            n.visInstancesBuf = dev.createBuffer({
+                size: 16384 * 4,
+                usage: GPUBufferUsage.STORAGE,
+            });
+            n.visClustersBuf = dev.createBuffer({
+                size: 393216 * 16,
+                usage: GPUBufferUsage.STORAGE,
+            });
+            n.countersBuf = dev.createBuffer({
+                size: 64,
+                usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
+            });
+            n.indirectArgsBuf = dev.createBuffer({
+                size: 48,
+                usage:
+                    GPUBufferUsage.STORAGE |
+                    GPUBufferUsage.INDIRECT |
+                    GPUBufferUsage.COPY_SRC |
+                    GPUBufferUsage.COPY_DST,
+            });
+            n.cullIndirectBuf = dev.createBuffer({
+                size: 16,
+                usage: GPUBufferUsage.INDIRECT | GPUBufferUsage.COPY_DST,
+            });
+            n.ready = true;
+            if (n.pendingScene) {
+                const s = n.pendingScene;
+                n.pendingScene = null;
+                uploadNaniteSceneBuffers(s.inst, s.clust, s.vert, s.idx, s.count);
+            }
+        } catch (err) {
+            console.warn("ProGPU Browser WebGPU Nanite init failed:", err);
+        }
+    }
+
+    globalThis.progpuNaniteInit = (cull, raster, hiz, shade) => {
+        state.nanite.shaders = { cull, raster, hiz, shade };
+        initNanitePipeline();
+    };
+
+    globalThis.progpuNaniteReady = () => state.nanite.ready;
+
+    globalThis.progpuNaniteUploadScene = (inst, clust, vert, idx, instCount) => {
+        const copy = {
+            inst: new Uint8Array(inst),
+            clust: new Uint8Array(clust),
+            vert: new Uint8Array(vert),
+            idx: new Uint8Array(idx),
+            count: instCount >>> 0,
+        };
+        if (!state.nanite.ready) {
+            state.nanite.pendingScene = copy;
+            return false;
+        }
+        uploadNaniteSceneBuffers(copy.inst, copy.clust, copy.vert, copy.idx, copy.count);
+        return true;
+    };
+
+    globalThis.progpuNaniteDispatch = (uniformBytes, width, height) => {
+        const n = state.nanite;
+        if (!n.ready || !n.instancesBuf) return false;
+        ensureNaniteTarget(width, height);
+        if (!n.bgCull || !n.bgRaster || !n.bgHiz || !n.bgShade) return false;
+
+        let slotIdx = n.nextSlot;
+        if (n.slots[slotIdx].busy) {
+            slotIdx = 1 - slotIdx;
+            if (n.slots[slotIdx].busy) return false;
+        }
+        const slot = n.slots[slotIdx];
+        n.nextSlot = 1 - slotIdx;
+
+        const t0 = performance.now();
+        state.queue.writeBuffer(n.uniformBuf, 0, uniformBytes);
+        const enc = state.device.createCommandEncoder();
+
+        // Pass 1A: GPU-driven instance frustum/Hi-Z culling
+        {
+            const pass = enc.beginComputePass();
+            pass.setBindGroup(0, n.bgCull);
+            pass.setPipeline(n.pipeReset);
+            pass.dispatchWorkgroups(1, 1, 1);
+            pass.setPipeline(n.pipeCullInstances);
+            pass.dispatchWorkgroups(Math.max(1, Math.ceil(n.instanceCount / 64)), 1, 1);
+            pass.end();
+        }
+        // Copy indirect args to dedicated INDIRECT-only buffer (strict WebGPU usage scope rule)
+        enc.copyBufferToBuffer(n.indirectArgsBuf, 32, n.cullIndirectBuf, 0, 16);
+
+        // Pass 1B: Indirect cluster DAG LOD cut + culling + SW/HW queue classification
+        {
+            const pass = enc.beginComputePass();
+            pass.setBindGroup(0, n.bgCull);
+            pass.setPipeline(n.pipeCullClusters);
+            pass.dispatchWorkgroupsIndirect(n.cullIndirectBuf, 0);
+            pass.end();
+        }
+
+        // Pass 2: Clear + indirect SW/HW Reverse-Z Depth + Visibility Buffer
+        {
+            const pass = enc.beginComputePass();
+            pass.setBindGroup(0, n.bgRaster);
+            pass.setPipeline(n.pipeClear);
+            pass.dispatchWorkgroups(Math.ceil((width * height) / 64), 1, 1);
+            pass.setPipeline(n.pipeSwDepth);
+            pass.dispatchWorkgroupsIndirect(n.indirectArgsBuf, 0);
+            pass.setPipeline(n.pipeHwDepth);
+            pass.dispatchWorkgroupsIndirect(n.indirectArgsBuf, 16);
+            pass.setPipeline(n.pipeSwVis);
+            pass.dispatchWorkgroupsIndirect(n.indirectArgsBuf, 0);
+            pass.setPipeline(n.pipeHwVis);
+            pass.dispatchWorkgroupsIndirect(n.indirectArgsBuf, 16);
+            pass.end();
+        }
+
+        // Pass 3: Conservative Reverse-Z Hi-Z Pyramid
+        for (let mip = 0; mip < n.hizMipDims.length; mip++) {
+            const [mw, mh] = n.hizMipDims[mip];
+            const pass = enc.beginComputePass();
+            pass.setPipeline(n.pipeHiz);
+            pass.setBindGroup(0, n.bgHiz, [mip * HIZ_STRIDE]);
+            pass.dispatchWorkgroups(Math.ceil(mw / 8), Math.ceil(mh / 8), 1);
+            pass.end();
+        }
+
+        // Pass 4: Deferred Visibility Buffer Shading
+        {
+            const pass = enc.beginComputePass();
+            pass.setPipeline(n.pipeShade);
+            pass.setBindGroup(0, n.bgShade);
+            pass.dispatchWorkgroups(Math.ceil(width / 8), Math.ceil(height / 8), 1);
+            pass.end();
+        }
+
+        const rgbaBuf = slot.rgba;
+        const cntBuf = slot.cnt;
+        const paddedRow = n.paddedRow;
+        enc.copyTextureToBuffer(
+            { texture: n.outputTex },
+            { buffer: rgbaBuf, bytesPerRow: paddedRow, rowsPerImage: height },
+            [width, height, 1]
+        );
+        enc.copyBufferToBuffer(n.countersBuf, 0, cntBuf, 0, 64);
+        state.queue.submit([enc.finish()]);
+
+        slot.busy = true;
+        Promise.all([rgbaBuf.mapAsync(GPUMapMode.READ), cntBuf.mapAsync(GPUMapMode.READ)])
+            .then(() => {
+                if (slot.rgba !== rgbaBuf) {
+                    rgbaBuf.unmap();
+                    rgbaBuf.destroy();
+                    cntBuf.unmap();
+                    cntBuf.destroy();
+                    return;
+                }
+                const mapped = new Uint8Array(rgbaBuf.getMappedRange());
+                const out = new Uint8Array(width * height * 4);
+                const rowBytes = width * 4;
+                if (paddedRow === rowBytes) {
+                    out.set(mapped.subarray(0, out.length));
+                } else {
+                    for (let y = 0; y < height; y++) {
+                        out.set(mapped.subarray(y * paddedRow, y * paddedRow + rowBytes), y * rowBytes);
+                    }
+                }
+                rgbaBuf.unmap();
+
+                const cntMapped = new Uint8Array(cntBuf.getMappedRange());
+                const cntOut = new Uint8Array(64);
+                cntOut.set(cntMapped.subarray(0, 64));
+                cntBuf.unmap();
+
+                n.latestFrame = out;
+                n.latestCounters = cntOut;
+                n.latestMs = performance.now() - t0;
+                slot.busy = false;
+            })
+            .catch(() => {
+                slot.busy = false;
+            });
+        return true;
+    };
+
+    globalThis.progpuNaniteTakeFrame = () => {
+        const f = state.nanite.latestFrame;
+        state.nanite.latestFrame = null;
+        return f;
+    };
+
+    globalThis.progpuNaniteReadCounters = () => state.nanite.latestCounters;
+
+    globalThis.progpuNaniteLastMs = () => state.nanite.latestMs;
 }

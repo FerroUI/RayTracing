@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/ferroui-theme-studio",
+    "crates/ferroui-nanite",
     "crates/ferroui-rt-core",
     "crates/ferroui-rt-engine",
     "crates/ferroui-rt-ui-effects",
@@ -333,6 +334,7 @@ getrandom = { version = "0.4" }
 
 # Application-specific reusable workspace crates & FerroUI Dock / Ribbon components
 ferroui-theme-studio = { path = "crates/ferroui-theme-studio" }
+ferroui-nanite = { path = "crates/ferroui-nanite" }
 ferroui-rt-core = { path = "crates/ferroui-rt-core" }
 ferroui-rt-engine = { path = "crates/ferroui-rt-engine" }
 ferroui-rt-ui-effects = { path = "crates/ferroui-rt-ui-effects" }

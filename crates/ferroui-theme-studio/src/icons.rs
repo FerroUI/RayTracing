@@ -190,6 +190,21 @@ pub const ICON_LAYOUT_LOOKDEV: &str = "[color=#D0DCE6]M2.8,3.8 L21.2,3.8 L21.2,2
 /// UI RT Effects Lab schematic (split dual pane with glowing accent).
 pub const ICON_LAYOUT_UIFX: &str = "[color=#D0DCE6]M2.8,3.8 L21.2,3.8 L21.2,20.2 L2.8,20.2 Z|[color=#6E44A8]M4.0,5.0 L20.0,5.0 L20.0,12.6 L4.0,12.6 Z|[color=#4AB4E0]M4.0,13.6 L20.0,13.6 L20.0,19.0 L4.0,19.0 Z";
 
+/// Nanite Virtualized Micropolygon Cluster Mosaic icon (multi-facet pastel hex clusters).
+pub const ICON_NANITE_CLUSTER: &str = "[color=#58C4E0]M12,3.0 L18.5,6.8 L12,10.6 L5.5,6.8 Z|[color=#E68A52]M5.2,7.6 L11.5,11.3 L11.5,19.6 L5.2,15.8 Z|[color=#6AD48A]M18.8,7.6 L18.8,15.8 L12.5,19.6 L12.5,11.3 Z|[color=#F2D45C]M12,11.0 L15.4,13.0 L12,15.0 L8.6,13.0 Z";
+
+/// Nanite Hierarchical DAG LOD Tree icon (multi-tier pyramid levels).
+pub const ICON_NANITE_LOD: &str = "[color=#66D47A]M10,3.5 L14,3.5 L14,7.0 L10,7.0 Z|[color=#4AB4E0]M6.0,9.5 L10.5,9.5 L10.5,13.0 L6.0,13.0 Z M13.5,9.5 L18.0,9.5 L18.0,13.0 L13.5,13.0 Z|[color=#E89844]M3.2,16.0 L7.2,16.0 L7.2,19.5 L3.2,19.5 Z M10.0,16.0 L14.0,16.0 L14.0,19.5 L10.0,19.5 Z M16.8,16.0 L20.8,16.0 L20.8,19.5 L16.8,19.5 Z";
+
+/// Nanite Freeze Culling Camera icon (ice crystal lock diamond).
+pub const ICON_NANITE_FREEZE: &str = "[color=#76D2F5]M12,3.0 L15.5,9.0 L21.0,12.0 L15.5,15.0 L12,21.0 L8.5,15.0 L3.0,12.0 L8.5,9.0 Z|[color=#E8F6FF]M12,8.0 L15.0,12.0 L12,16.0 L9.0,12.0 Z";
+
+/// Nanite Temporal Hi-Z Occlusion Pyramid icon (nested depth planes).
+pub const ICON_NANITE_HIZ: &str = "[color=#4E7896]M3.5,4.5 L16.0,4.5 L16.0,14.5 L3.5,14.5 Z|[color=#78B0D4]M6.5,7.5 L18.5,7.5 L18.5,17.0 L6.5,17.0 Z|[color=#D6EAF8]M9.5,10.5 L20.5,10.5 L20.5,19.5 L9.5,19.5 Z";
+
+/// Nanite 100M+ Multi-Instance Scene icon (sculpted temple pillars & spires).
+pub const ICON_NANITE_SCENE: &str = "[color=#D8A860]M4.0,17.5 L20.0,17.5 L20.0,20.0 L4.0,20.0 Z|[color=#96C0DE]M5.5,7.5 L8.2,7.5 L8.2,17.0 L5.5,17.0 Z M10.6,4.5 L13.4,4.5 L13.4,17.0 L10.6,17.0 Z M15.8,8.5 L18.5,8.5 L18.5,17.0 L15.8,17.0 Z";
+
 /// Right sidebar toggle: Channel Box icon (rows with axis bars).
 pub const ICON_PANEL_CHANNEL: &str = "[color=#D94A4A]M4,6 L7,6 L7,9 L4,9 Z|[color=#5CB85C]M4,10.5 L7,10.5 L7,13.5 L4,13.5 Z|[color=#4A8FD9]M4,15 L7,15 L7,18 L4,18 Z|[color=#D4DCE2]M9,6.7 L20,6.7 L20,8.3 L9,8.3 Z M9,11.2 L20,11.2 L20,12.8 L9,12.8 Z M9,15.7 L20,15.7 L20,17.3 L9,17.3 Z";
 

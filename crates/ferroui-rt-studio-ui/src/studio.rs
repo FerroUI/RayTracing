@@ -7,8 +7,8 @@
 
 use crate::dock_layout::{
     DOCK_ID_ATTRIBUTE_EDITOR, DOCK_ID_CHANNEL_BOX, DOCK_ID_CONTENT_BROWSER, DOCK_ID_OUTLINER,
-    DOCK_ID_RENDER_SETTINGS, DOCK_ID_VIEWPORT_3D, DOCK_ID_VIEWPORT_UIFX, StudioDockWorkspace,
-    StudioWorkspacePreset,
+    DOCK_ID_RENDER_SETTINGS, DOCK_ID_VIEWPORT_3D, DOCK_ID_VIEWPORT_NANITE, DOCK_ID_VIEWPORT_UIFX,
+    StudioDockWorkspace, StudioWorkspacePreset,
 };
 use crate::menu_status::StudioHeaderBars;
 use crate::outliner::{OutlinerCallbacks, OutlinerPanel};
@@ -31,6 +31,10 @@ use ferroui_controls::{
     Border, Button, CheckBox, ColumnDefinition, Control, Grid, GridLength, Image, RowDefinition,
     ScrollViewer, Slider, StackPanel, TextBlock, TextBox, WrapPanel,
 };
+use ferroui_nanite::{
+    NaniteCamera, NaniteEngine, NanitePresetScene, NaniteRenderConfig, NaniteTelemetry,
+    NaniteVisualizationMode,
+};
 use ferroui_rt_core::materials::{
     material_albedo, material_emissive_intensity, material_ior, material_roughness,
     set_material_albedo, set_material_emissive_intensity, set_material_ior, set_material_roughness,
@@ -43,8 +47,8 @@ use ferroui_rt_engine::{FrameTelemetry, StudioRayTracingEngine, StudioRenderConf
 use ferroui_rt_ui_effects::{UiEffectParams, UiRayTracingEffectMode, UiRayTracingEffectsEngine};
 use ferroui_theme_studio::icons::{
     ICON_DAG_MESH, ICON_FRAME_ALL, ICON_FRAME_SELECTED, ICON_LAYOUT_CLASSIC, ICON_LAYOUT_LOOKDEV,
-    ICON_LAYOUT_SINGLE, ICON_LAYOUT_UIFX, ICON_MOVE, ICON_ROTATE, ICON_SCALE, ICON_SELECT,
-    render_vector_icon,
+    ICON_LAYOUT_SINGLE, ICON_LAYOUT_UIFX, ICON_MOVE, ICON_NANITE_CLUSTER, ICON_ROTATE, ICON_SCALE,
+    ICON_SELECT, render_vector_icon,
 };
 use ferroui_theme_studio::tokens::{
     STUDIO_ACCENT, STUDIO_AXIS_X, STUDIO_AXIS_Y, STUDIO_AXIS_Z, STUDIO_BADGE_AMBER,
@@ -116,6 +120,14 @@ struct StudioState {
     config: StudioRenderConfig,
     ui_fx_engine: UiRayTracingEffectsEngine,
     ui_fx_params: UiEffectParams,
+    nanite_engine: Option<NaniteEngine>,
+    nanite_preset: NanitePresetScene,
+    nanite_camera: NaniteCamera,
+    nanite_config: NaniteRenderConfig,
+    nanite_auto_orbit: bool,
+    nanite_drag_action: DragAction,
+    nanite_last_pointer: Option<(f64, f64)>,
+    nanite_last_telemetry: Option<NaniteTelemetry>,
     paused: bool,
     realtime_playing: bool,
     auto_orbit: bool,
@@ -161,6 +173,7 @@ pub struct RayTracingStudio {
     state: Rc<RefCell<StudioState>>,
     presenter_3d: RefCell<ViewportPresenter>,
     presenter_uifx: RefCell<ViewportPresenter>,
+    presenter_nanite: RefCell<ViewportPresenter>,
     header_bars: StudioHeaderBars,
     ribbon_bar: StudioRibbonBar,
     dock: Rc<StudioDockWorkspace>,
@@ -173,6 +186,10 @@ pub struct RayTracingStudio {
     viewport_3d_image: Ref<Image>,
     viewport_uifx_stage: Ref<Border>,
     viewport_uifx_image: Ref<Image>,
+    viewport_nanite_stage: Ref<Border>,
+    viewport_nanite_image: Ref<Image>,
+    nanite_hud_line1: Ref<TextBlock>,
+    nanite_hud_line2: Ref<TextBlock>,
 
     // Left Studio Tool Box
     toolbox_buttons: Vec<(TransformTool, Ref<Button>)>,
@@ -252,6 +269,15 @@ pub struct RayTracingStudio {
     uifx_bevel_lbl: Ref<TextBlock>,
     uifx_gi_lbl: Ref<TextBlock>,
 
+    nanite_scene_buttons: Vec<(NanitePresetScene, Ref<Button>)>,
+    nanite_vis_buttons: Vec<(NaniteVisualizationMode, Ref<Button>)>,
+    nanite_err_lbl: Ref<TextBlock>,
+    nanite_swhw_lbl: Ref<TextBlock>,
+    nanite_freeze_cb: Ref<CheckBox>,
+    nanite_hiz_cb: Ref<CheckBox>,
+    nanite_cone_cb: Ref<CheckBox>,
+    nanite_orbit_cb: Ref<CheckBox>,
+
     // Render Settings controls (inside TreeDataGrid)
     tier_buttons: Vec<(RayTracingBackendPreference, Ref<Button>)>,
     res_buttons: Vec<(u32, u32, Ref<Button>)>,
@@ -309,6 +335,9 @@ impl RayTracingStudio {
         let config = StudioRenderConfig::default();
         let ui_fx_engine = UiRayTracingEffectsEngine::new();
         let ui_fx_params = UiEffectParams::default();
+        let nanite_preset = NanitePresetScene::AncientColumnValley;
+        let nanite_camera = NaniteCamera::default();
+        let nanite_config = NaniteRenderConfig::default();
 
         let initial_tier = engine.capabilities().best_tier;
         let initial_caps = engine.parity_summary();
@@ -329,6 +358,14 @@ impl RayTracingStudio {
             config,
             ui_fx_engine,
             ui_fx_params,
+            nanite_engine: None,
+            nanite_preset,
+            nanite_camera,
+            nanite_config,
+            nanite_auto_orbit: false,
+            nanite_drag_action: DragAction::None,
+            nanite_last_pointer: None,
+            nanite_last_telemetry: None,
             paused: false,
             realtime_playing: false,
             auto_orbit: false,
@@ -534,6 +571,78 @@ impl RayTracingStudio {
         viewport_uifx_pane
             .children()
             .add(viewport_uifx_stage.clone());
+
+        // Nanite 100M+ Virtualized Geometry Document Pane
+        let nanite_bar = Border::new();
+        nanite_bar.set_background(Some(brush(STUDIO_CHROME_BG)));
+        nanite_bar.set_border_brush(Some(brush(STUDIO_BORDER_STRONG)));
+        nanite_bar.set_border_thickness(Thickness::new(0.0, 0.0, 0.0, 1.0));
+        nanite_bar.set_padding(Thickness::new(8.0, 4.0, 8.0, 4.0));
+        nanite_bar.set_child(Some(
+            mono_label(
+                "Nanite Virtualized Micropolygon Geometry  ·  LMB Orbit · Shift+LMB/MMB Pan · Wheel/RMB Dolly  ·  128-Tri Cluster DAG + GPU-Driven Indirect SW/HW Raster + Hi-Z",
+                10.5,
+                STUDIO_TEXT_PRIMARY,
+            )
+            .upcast::<Control>(),
+        ));
+
+        let viewport_nanite_image = Image::new();
+        viewport_nanite_image.set_stretch(Stretch::Uniform);
+        viewport_nanite_image.set_horizontal_alignment(HorizontalAlignment::Stretch);
+        viewport_nanite_image.set_vertical_alignment(VerticalAlignment::Stretch);
+
+        let nanite_hud_line1 = mono_label(
+            "Virtual: 12.8M tris  ·  Rendered: --  ·  SW: -- / HW: -- clusters",
+            10.5,
+            Color::from_rgb(0xE8, 0xF4, 0xFF),
+        );
+        let nanite_hud_line2 = mono_label(
+            "GPU Indirect · Ready (switch scenes & debug views in Nanite 100M+ shelf)",
+            10.0,
+            Color::from_rgb(0x8E, 0xD2, 0xF8),
+        );
+        let nanite_hud_stack = StackPanel::new();
+        nanite_hud_stack.set_spacing(2.0);
+        nanite_hud_stack.children().add(nanite_hud_line1.clone());
+        nanite_hud_stack.children().add(nanite_hud_line2.clone());
+
+        let nanite_hud_pill = Border::new();
+        nanite_hud_pill.set_background(Some(brush(Color::from_argb(0xCC, 0x16, 0x1A, 0x22))));
+        nanite_hud_pill.set_border_brush(Some(brush(Color::from_argb(0x99, 0x52, 0x85, 0xA6))));
+        nanite_hud_pill.set_border_thickness(Thickness::uniform(1.0));
+        nanite_hud_pill.set_corner_radius(CornerRadius::uniform(4.0));
+        nanite_hud_pill.set_padding(Thickness::new(8.0, 5.0, 8.0, 5.0));
+        nanite_hud_pill.set_margin(Thickness::new(10.0, 8.0, 10.0, 8.0));
+        nanite_hud_pill.set_horizontal_alignment(HorizontalAlignment::Left);
+        nanite_hud_pill.set_vertical_alignment(VerticalAlignment::Top);
+        nanite_hud_pill.set_is_hit_test_visible(false);
+        nanite_hud_pill.set_child(Some(nanite_hud_stack.upcast::<Control>()));
+
+        let viewport_nanite_overlay_grid = Grid::new();
+        viewport_nanite_overlay_grid
+            .children()
+            .add(viewport_nanite_image.clone());
+        viewport_nanite_overlay_grid.children().add(nanite_hud_pill);
+
+        let viewport_nanite_stage = Border::new();
+        viewport_nanite_stage.set_background(Some(brush(STUDIO_VIEWPORT_BG)));
+        viewport_nanite_stage.set_padding(Thickness::uniform(2.0));
+        viewport_nanite_stage.set_child(Some(viewport_nanite_overlay_grid.upcast::<Control>()));
+
+        let viewport_nanite_pane = Grid::new();
+        viewport_nanite_pane
+            .row_definitions()
+            .add(RowDefinition::with_height(GridLength::auto()));
+        viewport_nanite_pane
+            .row_definitions()
+            .add(RowDefinition::with_height(GridLength::star()));
+        Grid::set_row(&nanite_bar, 0);
+        Grid::set_row(&viewport_nanite_stage, 1);
+        viewport_nanite_pane.children().add(nanite_bar);
+        viewport_nanite_pane
+            .children()
+            .add(viewport_nanite_stage.clone());
 
         // =====================================================================
         // 4. RIGHT DOCK — CHANNEL BOX / LAYER EDITOR (TreeDataGrid + Display Layers)
@@ -894,6 +1003,54 @@ impl RayTracingStudio {
             44.0,
         );
 
+        let nanite_scenes_wrap = WrapPanel::new();
+        let mut nanite_scene_buttons = Vec::new();
+        for preset in NanitePresetScene::ALL {
+            let b = studio_button(preset.title());
+            b.set_margin(Thickness::new(0.0, 0.0, 3.0, 3.0));
+            b.set_padding(Thickness::new(5.0, 2.0, 5.0, 2.0));
+            b.set_font_size(10.0);
+            nanite_scenes_wrap.children().add(b.clone());
+            nanite_scene_buttons.push((preset, b));
+        }
+
+        let nanite_vis_wrap = WrapPanel::new();
+        let mut nanite_vis_buttons = Vec::new();
+        for mode in NaniteVisualizationMode::ALL {
+            let b = studio_button(mode.label());
+            b.set_margin(Thickness::new(0.0, 0.0, 3.0, 3.0));
+            b.set_padding(Thickness::new(5.0, 2.0, 5.0, 2.0));
+            b.set_font_size(10.0);
+            nanite_vis_wrap.children().add(b.clone());
+            nanite_vis_buttons.push((mode, b));
+        }
+
+        let nanite_err_sl = compact_slider(0.25, 6.0, nanite_config.pixel_error_threshold as f64);
+        let (nanite_err_cell, nanite_err_lbl) = slider_editor_cell(
+            nanite_err_sl.clone(),
+            &format!("{:.2}px", nanite_config.pixel_error_threshold),
+            44.0,
+        );
+        let nanite_swhw_sl = compact_slider(4.0, 64.0, nanite_config.sw_hw_threshold_px as f64);
+        let (nanite_swhw_cell, nanite_swhw_lbl) = slider_editor_cell(
+            nanite_swhw_sl.clone(),
+            &format!("{:.0}px", nanite_config.sw_hw_threshold_px),
+            44.0,
+        );
+
+        let nanite_freeze_cb = CheckBox::new();
+        nanite_freeze_cb.set_content(Some(boxed_text("Freeze Culling Camera")));
+        nanite_freeze_cb.set_is_checked(Some(nanite_config.freeze_culling_camera));
+        let nanite_hiz_cb = CheckBox::new();
+        nanite_hiz_cb.set_content(Some(boxed_text("Temporal Hi-Z Occlusion")));
+        nanite_hiz_cb.set_is_checked(Some(nanite_config.enable_hiz_occlusion));
+        let nanite_cone_cb = CheckBox::new();
+        nanite_cone_cb.set_content(Some(boxed_text("Cluster Normal-Cone Cull")));
+        nanite_cone_cb.set_is_checked(Some(nanite_config.enable_cone_culling));
+        let nanite_orbit_cb = CheckBox::new();
+        nanite_orbit_cb.set_content(Some(boxed_text("Auto Orbit Camera")));
+        nanite_orbit_cb.set_is_checked(Some(false));
+
         let (attribute_editor_grid, ae_grid_source) = build_property_tree_grid_with_source(
             "Attribute",
             "Control",
@@ -943,11 +1100,25 @@ impl RayTracingStudio {
                         PropertyRow::item("Neon GI", None, uifx_gi_cell),
                     ],
                 ),
+                PropertyRow::section(
+                    "NANITE VIRTUAL GEO",
+                    "100M+",
+                    vec![
+                        PropertyRow::item("Scene Preset", None, nanite_scenes_wrap.upcast()),
+                        PropertyRow::item("View Mode", None, nanite_vis_wrap.upcast()),
+                        PropertyRow::item("LOD Error", None, nanite_err_cell),
+                        PropertyRow::item("SW/HW Split", None, nanite_swhw_cell),
+                        PropertyRow::item("Freeze Cull", None, nanite_freeze_cb.clone().upcast()),
+                        PropertyRow::item("Hi-Z Occl", None, nanite_hiz_cb.clone().upcast()),
+                        PropertyRow::item("Cone Cull", None, nanite_cone_cb.clone().upcast()),
+                        PropertyRow::item("Turntable", None, nanite_orbit_cb.clone().upcast()),
+                    ],
+                ),
             ],
             true,
         );
 
-        // Classic Attribute Editor Node-History Tab Strip (`[ NodeName ] [ StandardSurface ] [ StudioSky ] [ UI RT ]`)
+        // Classic Attribute Editor Node-History Tab Strip (`[ NodeName ] [ StandardSurface ] [ StudioSky ] [ UI RT ] [ Nanite ]`)
         let ae_tab_strip = h_strip(2.0);
         let ae_node_tab_btn = studio_button("pSphere1");
         ae_node_tab_btn.set_padding(Thickness::new(6.0, 2.0, 6.0, 2.0));
@@ -957,9 +1128,10 @@ impl RayTracingStudio {
 
         let mut ae_section_buttons = Vec::new();
         for (sec_idx, title) in [
-            (0usize, "StandardSurface"),
-            (1usize, "StudioSky"),
+            (0usize, "Surface"),
+            (1usize, "Sky"),
             (2usize, "UI RT"),
+            (3usize, "Nanite"),
         ] {
             let b = studio_button(title);
             b.set_padding(Thickness::new(5.0, 2.0, 5.0, 2.0));
@@ -1156,6 +1328,10 @@ impl RayTracingStudio {
             DOCK_ID_VIEWPORT_UIFX.to_owned(),
             viewport_uifx_pane.upcast(),
         );
+        dock_views.insert(
+            DOCK_ID_VIEWPORT_NANITE.to_owned(),
+            viewport_nanite_pane.upcast(),
+        );
         dock_views.insert(DOCK_ID_CHANNEL_BOX.to_owned(), channel_box_pane.upcast());
         dock_views.insert(
             DOCK_ID_ATTRIBUTE_EDITOR.to_owned(),
@@ -1192,10 +1368,16 @@ impl RayTracingStudio {
         let tb_ws_render =
             toolbox_icon_button(ICON_LAYOUT_LOOKDEV, 17.0, "Layout: Rendering / LookDev");
         let tb_ws_uifx = toolbox_icon_button(ICON_LAYOUT_UIFX, 17.0, "Layout: UI RT Effects Lab");
+        let tb_ws_nanite = toolbox_icon_button(
+            ICON_NANITE_CLUSTER,
+            17.0,
+            "Layout: Nanite 100M+ Virtualized Geometry",
+        );
         let tb_ws_expert = toolbox_icon_button(ICON_LAYOUT_SINGLE, 17.0, "Layout: Expert Viewport");
         toolbox_stack.children().add(tb_ws_classic.clone());
         toolbox_stack.children().add(tb_ws_render.clone());
         toolbox_stack.children().add(tb_ws_uifx.clone());
+        toolbox_stack.children().add(tb_ws_nanite.clone());
         toolbox_stack.children().add(tb_ws_expert.clone());
         toolbox_stack.children().add(h_divider());
 
@@ -1467,6 +1649,7 @@ impl RayTracingStudio {
             state,
             presenter_3d: RefCell::new(ViewportPresenter::new()),
             presenter_uifx: RefCell::new(ViewportPresenter::new()),
+            presenter_nanite: RefCell::new(ViewportPresenter::new()),
             header_bars,
             ribbon_bar,
             dock,
@@ -1477,6 +1660,10 @@ impl RayTracingStudio {
             viewport_3d_image,
             viewport_uifx_stage,
             viewport_uifx_image,
+            viewport_nanite_stage,
+            viewport_nanite_image,
+            nanite_hud_line1,
+            nanite_hud_line2,
             toolbox_buttons,
             scene_browser_buttons,
             cb_node_header,
@@ -1547,6 +1734,14 @@ impl RayTracingStudio {
             uifx_elev_lbl,
             uifx_bevel_lbl,
             uifx_gi_lbl,
+            nanite_scene_buttons,
+            nanite_vis_buttons,
+            nanite_err_lbl,
+            nanite_swhw_lbl,
+            nanite_freeze_cb,
+            nanite_hiz_cb,
+            nanite_cone_cb,
+            nanite_orbit_cb,
             tier_buttons,
             res_buttons,
             tone_buttons,
@@ -1598,6 +1793,7 @@ impl RayTracingStudio {
             tb_ws_classic,
             tb_ws_render,
             tb_ws_uifx,
+            tb_ws_nanite,
             tb_ws_expert,
             tb_frame_btn,
             tb_fit_btn,
@@ -1610,6 +1806,8 @@ impl RayTracingStudio {
             uifx_elev_sl,
             uifx_bevel_sl,
             uifx_gi_sl,
+            nanite_err_sl,
+            nanite_swhw_sl,
         );
 
         studio.rebuild_outliner();
@@ -1623,6 +1821,29 @@ impl RayTracingStudio {
 
     pub fn root(&self) -> Ref<Border> {
         self.root.clone()
+    }
+
+    /// Focus the Nanite 100M+ Virtualized Geometry workspace, optionally switching preset and view mode.
+    pub fn focus_nanite_workspace(
+        self: &Rc<Self>,
+        preset: Option<NanitePresetScene>,
+        vis_mode: Option<NaniteVisualizationMode>,
+    ) {
+        if let Some(p) = preset {
+            self.handle_ribbon_command(StudioRibbonCommand::LoadNaniteScene(p));
+        } else {
+            self.handle_ribbon_command(StudioRibbonCommand::ApplyWorkspace(
+                StudioWorkspacePreset::NaniteVirtualGeo,
+            ));
+        }
+        if let Some(m) = vis_mode {
+            self.handle_ribbon_command(StudioRibbonCommand::SetNaniteVisMode(m));
+        }
+        self.ribbon_bar.select_tab_index(5);
+        // Expand the NANITE VIRTUAL GEO section in the Attribute Editor
+        self.ae_grid_source.collapse_all();
+        self.ae_grid_source.expand(&IndexPath::new(3));
+        self.refresh_chrome_states();
     }
 
     /// Dispatch a command originating from `FerroRibbon` (File menu, QAT, or any Shelf tab).
@@ -1958,9 +2179,110 @@ impl RayTracingStudio {
                 self.refresh_chrome_states();
                 self.render_one_step(false);
             }
+            StudioRibbonCommand::LoadNaniteScene(preset) => {
+                let total_tris = {
+                    let mut st = self.state.borrow_mut();
+                    st.nanite_preset = preset;
+                    let cam = if let Some(eng) = st.nanite_engine.as_mut() {
+                        eng.load_preset(preset)
+                    } else {
+                        let eng = NaniteEngine::new(preset);
+                        let c = eng.default_camera();
+                        st.nanite_engine = Some(eng);
+                        c
+                    };
+                    st.nanite_camera = cam;
+                    st.active_menu_set = 5;
+                    st.active_workspace = StudioWorkspacePreset::NaniteVirtualGeo;
+                    st.nanite_engine
+                        .as_ref()
+                        .map(|e| e.scene().total_virtual_triangles)
+                        .unwrap_or(0)
+                };
+                self.dock.focus_document(DOCK_ID_VIEWPORT_NANITE);
+                self.dock.focus_right_tab(DOCK_ID_ATTRIBUTE_EDITOR);
+                self.ribbon_bar.select_tab_index(5);
+                self.cmd_result_lbl.set_text(Some(&format!(
+                    "// Result: Loaded Nanite '{}' ({:.1}M virtual tris)",
+                    preset.title(),
+                    total_tris as f64 / 1.0e6
+                )));
+                self.refresh_chrome_states();
+                self.render_one_step(false);
+            }
+            StudioRibbonCommand::SetNaniteVisMode(mode) => {
+                {
+                    let mut st = self.state.borrow_mut();
+                    st.nanite_config.vis_mode = mode;
+                    st.active_menu_set = 5;
+                    st.active_workspace = StudioWorkspacePreset::NaniteVirtualGeo;
+                }
+                self.dock.focus_document(DOCK_ID_VIEWPORT_NANITE);
+                self.refresh_chrome_states();
+                self.render_one_step(false);
+            }
+            StudioRibbonCommand::ToggleNaniteFreezeCull => {
+                {
+                    let mut st = self.state.borrow_mut();
+                    st.nanite_config.freeze_culling_camera =
+                        !st.nanite_config.freeze_culling_camera;
+                }
+                self.dock.focus_document(DOCK_ID_VIEWPORT_NANITE);
+                self.refresh_chrome_states();
+                self.render_one_step(false);
+            }
+            StudioRibbonCommand::ToggleNaniteHiz => {
+                {
+                    let mut st = self.state.borrow_mut();
+                    st.nanite_config.enable_hiz_occlusion = !st.nanite_config.enable_hiz_occlusion;
+                }
+                self.dock.focus_document(DOCK_ID_VIEWPORT_NANITE);
+                self.refresh_chrome_states();
+                self.render_one_step(false);
+            }
+            StudioRibbonCommand::ToggleNaniteConeCull => {
+                {
+                    let mut st = self.state.borrow_mut();
+                    st.nanite_config.enable_cone_culling = !st.nanite_config.enable_cone_culling;
+                }
+                self.dock.focus_document(DOCK_ID_VIEWPORT_NANITE);
+                self.refresh_chrome_states();
+                self.render_one_step(false);
+            }
+            StudioRibbonCommand::ToggleNaniteAutoOrbit => {
+                {
+                    let mut st = self.state.borrow_mut();
+                    st.nanite_auto_orbit = !st.nanite_auto_orbit;
+                }
+                self.dock.focus_document(DOCK_ID_VIEWPORT_NANITE);
+                self.refresh_chrome_states();
+            }
+            StudioRibbonCommand::ResetNaniteCamera => {
+                {
+                    let mut st = self.state.borrow_mut();
+                    if let Some(eng) = st.nanite_engine.as_ref() {
+                        st.nanite_camera = eng.default_camera();
+                    } else {
+                        st.nanite_camera = NaniteCamera::default();
+                    }
+                    st.nanite_config.freeze_culling_camera = false;
+                }
+                self.dock.focus_document(DOCK_ID_VIEWPORT_NANITE);
+                self.refresh_chrome_states();
+                self.render_one_step(false);
+            }
             StudioRibbonCommand::ApplyWorkspace(ws) => {
-                self.state.borrow_mut().active_workspace = ws;
+                {
+                    let mut st = self.state.borrow_mut();
+                    st.active_workspace = ws;
+                    if ws == StudioWorkspacePreset::NaniteVirtualGeo {
+                        st.active_menu_set = 5;
+                    }
+                }
                 self.dock.apply_workspace(ws);
+                if ws == StudioWorkspacePreset::NaniteVirtualGeo {
+                    self.ribbon_bar.select_tab_index(5);
+                }
                 self.refresh_chrome_states();
                 self.render_one_step(false);
             }
@@ -1972,12 +2294,17 @@ impl RayTracingStudio {
             }
             StudioRibbonCommand::FocusViewportDoc(id) => {
                 self.dock.focus_document(&id);
+                if id == DOCK_ID_VIEWPORT_NANITE {
+                    self.state.borrow_mut().active_menu_set = 5;
+                    self.ribbon_bar.select_tab_index(5);
+                }
                 self.refresh_chrome_states();
                 self.render_one_step(false);
             }
             StudioRibbonCommand::SelectMenuSet(idx) => {
-                self.state.borrow_mut().active_menu_set = idx.min(4);
-                self.ribbon_bar.select_tab_index(idx.min(4));
+                let clamped = idx.min(5);
+                self.state.borrow_mut().active_menu_set = clamped;
+                self.ribbon_bar.select_tab_index(clamped);
                 self.refresh_chrome_states();
             }
             StudioRibbonCommand::TabSelected(tab_id) => {
@@ -2001,6 +2328,11 @@ impl RayTracingStudio {
                         self.dock.focus_document(DOCK_ID_VIEWPORT_UIFX);
                         self.dock.focus_right_tab(DOCK_ID_ATTRIBUTE_EDITOR);
                         4
+                    }
+                    "nanite_geo" => {
+                        self.dock.focus_document(DOCK_ID_VIEWPORT_NANITE);
+                        self.dock.focus_right_tab(DOCK_ID_ATTRIBUTE_EDITOR);
+                        5
                     }
                     _ => {
                         self.dock.focus_document(DOCK_ID_VIEWPORT_3D);
@@ -2128,6 +2460,7 @@ impl RayTracingStudio {
         tb_ws_classic: Ref<Button>,
         tb_ws_render: Ref<Button>,
         tb_ws_uifx: Ref<Button>,
+        tb_ws_nanite: Ref<Button>,
         tb_ws_expert: Ref<Button>,
         tb_frame_btn: Ref<Button>,
         tb_fit_btn: Ref<Button>,
@@ -2140,6 +2473,8 @@ impl RayTracingStudio {
         uifx_elev_sl: Ref<Slider>,
         uifx_bevel_sl: Ref<Slider>,
         uifx_gi_sl: Ref<Slider>,
+        nanite_err_sl: Ref<Slider>,
+        nanite_swhw_sl: Ref<Slider>,
     ) {
         // Outliner search filter live rebuild
         {
@@ -2187,6 +2522,16 @@ impl RayTracingStudio {
                 if let Some(studio) = s.upgrade() {
                     studio.handle_ribbon_command(StudioRibbonCommand::ApplyWorkspace(
                         StudioWorkspacePreset::UiRayTracedEffects,
+                    ));
+                }
+            });
+        }
+        {
+            let s = Rc::downgrade(self);
+            tb_ws_nanite.click(move |_, _| {
+                if let Some(studio) = s.upgrade() {
+                    studio.handle_ribbon_command(StudioRibbonCommand::ApplyWorkspace(
+                        StudioWorkspacePreset::NaniteVirtualGeo,
                     ));
                 }
             });
@@ -2735,6 +3080,102 @@ impl RayTracingStudio {
         wire_uifx_slider!(uifx_bevel_sl, self.uifx_bevel_lbl, bevel);
         wire_uifx_slider!(uifx_gi_sl, self.uifx_gi_lbl, gi_intensity);
 
+        // Nanite Virtualized Geometry Scene, View Mode, Thresholds & Culling Toggles
+        for (p, btn) in &self.nanite_scene_buttons {
+            let s = Rc::downgrade(self);
+            let preset = *p;
+            btn.click(move |_, _| {
+                if let Some(studio) = s.upgrade() {
+                    studio.handle_ribbon_command(StudioRibbonCommand::LoadNaniteScene(preset));
+                }
+            });
+        }
+        for (m, btn) in &self.nanite_vis_buttons {
+            let s = Rc::downgrade(self);
+            let mode = *m;
+            btn.click(move |_, _| {
+                if let Some(studio) = s.upgrade() {
+                    studio.handle_ribbon_command(StudioRibbonCommand::SetNaniteVisMode(mode));
+                }
+            });
+        }
+        {
+            let s = Rc::downgrade(self);
+            let lb = self.nanite_err_lbl.clone();
+            nanite_err_sl.value_changed(move |_, e| {
+                if let Some(studio) = s.upgrade()
+                    && !studio.syncing_controls.get()
+                {
+                    let v = e.new_value() as f32;
+                    lb.set_text(Some(&format!("{v:.2}px")));
+                    if let Ok(mut st) = studio.state.try_borrow_mut() {
+                        st.nanite_config.pixel_error_threshold = v;
+                    }
+                    if studio.dock.is_nanite_document_active() {
+                        studio.render_one_step(false);
+                    }
+                }
+            });
+        }
+        {
+            let s = Rc::downgrade(self);
+            let lb = self.nanite_swhw_lbl.clone();
+            nanite_swhw_sl.value_changed(move |_, e| {
+                if let Some(studio) = s.upgrade()
+                    && !studio.syncing_controls.get()
+                {
+                    let v = e.new_value() as f32;
+                    lb.set_text(Some(&format!("{v:.0}px")));
+                    if let Ok(mut st) = studio.state.try_borrow_mut() {
+                        st.nanite_config.sw_hw_threshold_px = v;
+                    }
+                    if studio.dock.is_nanite_document_active() {
+                        studio.render_one_step(false);
+                    }
+                }
+            });
+        }
+        {
+            let s = Rc::downgrade(self);
+            self.nanite_freeze_cb.click(move |_, _| {
+                if let Some(studio) = s.upgrade()
+                    && !studio.syncing_controls.get()
+                {
+                    studio.handle_ribbon_command(StudioRibbonCommand::ToggleNaniteFreezeCull);
+                }
+            });
+        }
+        {
+            let s = Rc::downgrade(self);
+            self.nanite_hiz_cb.click(move |_, _| {
+                if let Some(studio) = s.upgrade()
+                    && !studio.syncing_controls.get()
+                {
+                    studio.handle_ribbon_command(StudioRibbonCommand::ToggleNaniteHiz);
+                }
+            });
+        }
+        {
+            let s = Rc::downgrade(self);
+            self.nanite_cone_cb.click(move |_, _| {
+                if let Some(studio) = s.upgrade()
+                    && !studio.syncing_controls.get()
+                {
+                    studio.handle_ribbon_command(StudioRibbonCommand::ToggleNaniteConeCull);
+                }
+            });
+        }
+        {
+            let s = Rc::downgrade(self);
+            self.nanite_orbit_cb.click(move |_, _| {
+                if let Some(studio) = s.upgrade()
+                    && !studio.syncing_controls.get()
+                {
+                    studio.handle_ribbon_command(StudioRibbonCommand::ToggleNaniteAutoOrbit);
+                }
+            });
+        }
+
         // Render Settings buttons, sliders, and checkboxes
         for (pref, btn) in &self.tier_buttons {
             let s = Rc::downgrade(self);
@@ -2908,6 +3349,7 @@ impl RayTracingStudio {
         // =====================================================================
         self.wire_viewport_3d_interaction();
         self.wire_viewport_uifx_interaction();
+        self.wire_viewport_nanite_interaction();
         self.wire_studio_hotkeys();
     }
 
@@ -3197,6 +3639,130 @@ impl RayTracingStudio {
                 }
             },
         );
+    }
+
+    fn wire_viewport_nanite_interaction(self: &Rc<Self>) {
+        let stage = self.viewport_nanite_stage.clone();
+        {
+            let s = Rc::downgrade(self);
+            stage.add_handler(
+                InputElement::pointer_pressed_event(),
+                move |_, e: &PointerPressedEventArgs| {
+                    let Some(studio) = s.upgrade() else { return };
+                    let pt = e.get_current_point(Some(&studio.viewport_nanite_stage));
+                    let shift = e.key_modifiers().contains(KeyModifiers::SHIFT);
+                    {
+                        let Ok(mut st) = studio.state.try_borrow_mut() else {
+                            return;
+                        };
+                        let action = if pt.properties.is_middle_button_pressed
+                            || (shift && pt.properties.is_left_button_pressed)
+                        {
+                            DragAction::Pan
+                        } else if pt.properties.is_right_button_pressed {
+                            DragAction::Dolly
+                        } else {
+                            DragAction::Orbit
+                        };
+                        st.nanite_drag_action = action;
+                        st.nanite_last_pointer = Some((pt.position.x, pt.position.y));
+                    }
+                    let target: Ref<InputElement> = studio.viewport_nanite_stage.clone().upcast();
+                    e.pointer().capture(Some(&target));
+                    e.set_handled(true);
+                },
+            );
+        }
+        {
+            let s = Rc::downgrade(self);
+            stage.add_handler(
+                InputElement::pointer_moved_event(),
+                move |_, e: &PointerEventArgs| {
+                    let Some(studio) = s.upgrade() else { return };
+                    let pt = e.get_current_point(Some(&studio.viewport_nanite_stage));
+                    let moved = {
+                        let Ok(mut st) = studio.state.try_borrow_mut() else {
+                            return;
+                        };
+                        if st.nanite_drag_action == DragAction::None {
+                            return;
+                        }
+                        let Some((lx, ly)) = st.nanite_last_pointer else {
+                            return;
+                        };
+                        let dx = (pt.position.x - lx) as f32;
+                        let dy = (pt.position.y - ly) as f32;
+                        if dx.abs() < 0.1 && dy.abs() < 0.1 {
+                            return;
+                        }
+                        st.nanite_last_pointer = Some((pt.position.x, pt.position.y));
+                        match st.nanite_drag_action {
+                            DragAction::Orbit => st.nanite_camera.orbit(dx, dy),
+                            DragAction::Pan => st.nanite_camera.pan(dx, dy),
+                            DragAction::Dolly => {
+                                st.nanite_camera.dolly((1.0 + dy * 0.006).clamp(0.7, 1.35));
+                            }
+                            _ => {}
+                        }
+                        true
+                    };
+                    if moved {
+                        studio.render_one_step(false);
+                    }
+                },
+            );
+        }
+        {
+            let s = Rc::downgrade(self);
+            stage.add_handler(
+                InputElement::pointer_released_event(),
+                move |_, e: &PointerReleasedEventArgs| {
+                    if let Some(studio) = s.upgrade()
+                        && let Ok(mut st) = studio.state.try_borrow_mut()
+                    {
+                        st.nanite_drag_action = DragAction::None;
+                        st.nanite_last_pointer = None;
+                    }
+                    e.pointer().capture(None);
+                },
+            );
+        }
+        {
+            let s = Rc::downgrade(self);
+            stage.add_handler(
+                InputElement::pointer_capture_lost_event(),
+                move |_, _: &PointerCaptureLostEventArgs| {
+                    if let Some(studio) = s.upgrade()
+                        && let Ok(mut st) = studio.state.try_borrow_mut()
+                    {
+                        st.nanite_drag_action = DragAction::None;
+                        st.nanite_last_pointer = None;
+                    }
+                },
+            );
+        }
+        {
+            let s = Rc::downgrade(self);
+            stage.add_handler(
+                InputElement::pointer_wheel_changed_event(),
+                move |_, e: &PointerWheelEventArgs| {
+                    if let Some(studio) = s.upgrade() {
+                        let dy = e.delta().y as f32;
+                        if dy.abs() > 0.001 {
+                            {
+                                let Ok(mut st) = studio.state.try_borrow_mut() else {
+                                    return;
+                                };
+                                let factor = if dy > 0.0 { 0.88 } else { 1.13 };
+                                st.nanite_camera.dolly(factor);
+                            }
+                            e.set_handled(true);
+                            studio.render_one_step(false);
+                        }
+                    }
+                },
+            );
+        }
     }
 
     fn wire_studio_hotkeys(self: &Rc<Self>) {
@@ -3646,6 +4212,51 @@ impl RayTracingStudio {
             for (m, t) in &self.ribbon_bar.uifx_toggles {
                 t.set_is_checked(Some(*m == cur_fx));
             }
+
+            // Sync Nanite Virtualized Geometry scene / view mode / culling toggles
+            if let Ok(st) = self.state.try_borrow() {
+                let np = st.nanite_preset;
+                let nv = st.nanite_config.vis_mode;
+                let n_freeze = st.nanite_config.freeze_culling_camera;
+                let n_hiz = st.nanite_config.enable_hiz_occlusion;
+                let n_cone = st.nanite_config.enable_cone_culling;
+                let n_orbit = st.nanite_auto_orbit;
+                drop(st);
+
+                for (p, btn) in &self.nanite_scene_buttons {
+                    btn.set_background(Some(brush(if *p == np {
+                        STUDIO_ACCENT
+                    } else {
+                        STUDIO_BTN_IDLE
+                    })));
+                }
+                for (p, t) in &self.ribbon_bar.nanite_scene_toggles {
+                    t.set_is_checked(Some(*p == np));
+                }
+                for (m, btn) in &self.nanite_vis_buttons {
+                    btn.set_background(Some(brush(if *m == nv {
+                        STUDIO_ACCENT
+                    } else {
+                        STUDIO_BTN_IDLE
+                    })));
+                }
+                for (m, t) in &self.ribbon_bar.nanite_vis_toggles {
+                    t.set_is_checked(Some(*m == nv));
+                }
+                self.ribbon_bar
+                    .nanite_freeze_toggle
+                    .set_is_checked(Some(n_freeze));
+                self.ribbon_bar
+                    .nanite_hiz_toggle
+                    .set_is_checked(Some(n_hiz));
+                self.ribbon_bar
+                    .nanite_orbit_toggle
+                    .set_is_checked(Some(n_orbit));
+                self.nanite_freeze_cb.set_is_checked(Some(n_freeze));
+                self.nanite_hiz_cb.set_is_checked(Some(n_hiz));
+                self.nanite_cone_cb.set_is_checked(Some(n_cone));
+                self.nanite_orbit_cb.set_is_checked(Some(n_orbit));
+            }
         }
 
         self.refresh_status_bar();
@@ -3786,6 +4397,7 @@ impl RayTracingStudio {
             return;
         }
         let is_uifx = self.dock.is_uifx_document_active();
+        let is_nanite = self.dock.is_nanite_document_active();
         let (should_step, interactive, new_frame) = {
             let Ok(mut st) = self.state.try_borrow_mut() else {
                 return;
@@ -3795,6 +4407,22 @@ impl RayTracingStudio {
             } else if is_uifx {
                 st.ui_fx_params.time += 0.024;
                 (true, false, None)
+            } else if is_nanite {
+                st.nanite_config.time += 0.024;
+                let need_init = st.nanite_engine.is_none();
+                if st.nanite_auto_orbit {
+                    st.nanite_camera.orbit(1.8, 0.0);
+                }
+                let moving = st.nanite_auto_orbit
+                    || st.nanite_drag_action != DragAction::None
+                    || need_init
+                    || st.nanite_last_telemetry.is_none();
+                // On Browser WebGPU keep ticking to harvest async readback frames cleanly
+                #[cfg(target_os = "emscripten")]
+                let keep_alive = true;
+                #[cfg(not(target_os = "emscripten"))]
+                let keep_alive = moving;
+                (keep_alive, false, None)
             } else {
                 let dragging = st.drag_action != DragAction::None;
                 if st.interactive_cooldown > 0 {
@@ -3862,6 +4490,77 @@ impl RayTracingStudio {
                 self.telemetry_text.set_text(Some(&format!(
                     "{}×{} · {:.0} FPS ({:.1} ms)",
                     report.width, report.height, fps, report.render_ms
+                )));
+                self.status_adapter_text
+                    .set_text(Some(&report.backend_label));
+            }
+            return;
+        }
+
+        if self.dock.is_nanite_document_active() {
+            let res = {
+                let Ok(mut st) = self.state.try_borrow_mut() else {
+                    return;
+                };
+                if st.nanite_engine.is_none() {
+                    let eng = NaniteEngine::new(st.nanite_preset);
+                    st.nanite_camera = eng.default_camera();
+                    st.nanite_engine = Some(eng);
+                }
+                let cam = st.nanite_camera;
+                let cfg = st.nanite_config;
+                st.nanite_engine
+                    .as_mut()
+                    .expect("nanite engine")
+                    .render(&cam, &cfg)
+            };
+            if let Ok((rgba, report)) = res {
+                if let Ok(mut presenter) = self.presenter_nanite.try_borrow_mut() {
+                    presenter.present(
+                        &self.viewport_nanite_image,
+                        report.width,
+                        report.height,
+                        &rgba,
+                    );
+                }
+                let vis_label = self
+                    .state
+                    .try_borrow()
+                    .map(|st| st.nanite_config.vis_mode.label())
+                    .unwrap_or("Lit PBR");
+                if let Ok(mut st) = self.state.try_borrow_mut() {
+                    st.nanite_last_telemetry = Some(report.clone());
+                }
+                let vtris_m = report.total_virtual_triangles as f64 / 1.0e6;
+                let rtris_k = report.rendered_triangles as f64 / 1.0e3;
+                self.nanite_hud_line1.set_text(Some(&format!(
+                    "Virtual: {:.1}M tris  ·  Rendered: {:.1}K tris  ·  SW: {} / HW: {} clusters  ·  {}",
+                    vtris_m,
+                    rtris_k,
+                    report.visible_sw_clusters,
+                    report.visible_hw_clusters,
+                    vis_label,
+                )));
+                self.nanite_hud_line2.set_text(Some(&format!(
+                    "{:.0} FPS ({:.2} ms)  ·  {:.1} Virtual GTris/s  ·  Culled: Frust {} / Hi-Z {} / Cone {} / LOD {}",
+                    report.smoothed_fps.min(9999.0),
+                    report.render_ms,
+                    report.virtual_gtris_per_sec,
+                    report.culled_frustum,
+                    report.culled_hiz,
+                    report.culled_backface,
+                    report.culled_lod,
+                )));
+                self.tier_badge
+                    .set_background(Some(brush(STUDIO_LIVE_GREEN)));
+                self.tier_badge_text.set_text(Some("Nanite 100M+ GPU"));
+                self.telemetry_text.set_text(Some(&format!(
+                    "{:.1}M vTris · {:.1}K drawn · {:.0} FPS ({:.2} ms) · {:.1} GTris/s",
+                    vtris_m,
+                    rtris_k,
+                    report.smoothed_fps.min(9999.0),
+                    report.render_ms,
+                    report.virtual_gtris_per_sec,
                 )));
                 self.status_adapter_text
                     .set_text(Some(&report.backend_label));
