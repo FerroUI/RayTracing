@@ -1020,7 +1020,7 @@ impl StudioHeaderBars {
 
         let left_strip = h_strip(3.0);
 
-        // Menu Set Selector ComboBox (144px prevents any truncation on "Wavefront OBJ")
+        // Menu Set Selector ComboBox (160px prevents any truncation on "Wavefront OBJ")
         let menu_set_combo = studio_combo_box(
             &[
                 "Modeling",
@@ -1032,7 +1032,7 @@ impl StudioHeaderBars {
                 "Wavefront OBJ",
             ],
             0,
-            144.0,
+            160.0,
         );
         {
             let cb = dispatch.clone();
