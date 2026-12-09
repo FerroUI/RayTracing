@@ -202,6 +202,7 @@ pub struct RayTracingStudio {
     viewport_context_menu: Ref<MenuFlyout>,
     viewport_uifx_stage: Ref<Border>,
     viewport_uifx_image: Ref<Image>,
+    uifx_bar_lbl: Ref<TextBlock>,
     viewport_nanite_stage: Ref<Border>,
     viewport_nanite_image: Ref<Image>,
     nanite_hud_line1: Ref<TextBlock>,
@@ -291,13 +292,21 @@ pub struct RayTracingStudio {
     uifx_mode_buttons: Vec<(UiRayTracingEffectMode, Ref<Button>)>,
     uifx_anim_cb: Ref<CheckBox>,
     uifx_ior_lbl: Ref<TextBlock>,
+    uifx_ior_sl: Ref<Slider>,
     uifx_disp_lbl: Ref<TextBlock>,
+    uifx_disp_sl: Ref<Slider>,
     uifx_rough_lbl: Ref<TextBlock>,
+    uifx_rough_sl: Ref<Slider>,
     uifx_lz_lbl: Ref<TextBlock>,
+    uifx_lz_sl: Ref<Slider>,
     uifx_lrad_lbl: Ref<TextBlock>,
+    uifx_lrad_sl: Ref<Slider>,
     uifx_elev_lbl: Ref<TextBlock>,
+    uifx_elev_sl: Ref<Slider>,
     uifx_bevel_lbl: Ref<TextBlock>,
+    uifx_bevel_sl: Ref<Slider>,
     uifx_gi_lbl: Ref<TextBlock>,
+    uifx_gi_sl: Ref<Slider>,
 
     nanite_vis_buttons: Vec<(NaniteVisualizationMode, Ref<Button>)>,
     nanite_err_lbl: Ref<TextBlock>,
@@ -651,19 +660,17 @@ impl RayTracingStudio {
         viewport_3d_pane.children().add(viewport_3d_stage.clone());
 
         // Optical Preview Document Pane
+        let uifx_bar_lbl = mono_label(
+            "Optical Preview  ·  Move cursor to steer lens & light  ·  Adjust parameters in Attribute Editor",
+            10.5,
+            STUDIO_TEXT_PRIMARY,
+        );
         let uifx_bar = Border::new();
         uifx_bar.set_background(Some(brush(STUDIO_CHROME_BG)));
         uifx_bar.set_border_brush(Some(brush(STUDIO_BORDER_STRONG)));
         uifx_bar.set_border_thickness(Thickness::new(0.0, 0.0, 0.0, 1.0));
         uifx_bar.set_padding(Thickness::new(8.0, 3.0, 8.0, 3.0));
-        uifx_bar.set_child(Some(
-            mono_label(
-                "Optical Preview  ·  Move cursor to steer lens & light  ·  Adjust parameters in Attribute Editor",
-                10.5,
-                STUDIO_TEXT_PRIMARY,
-            )
-            .upcast::<Control>(),
-        ));
+        uifx_bar.set_child(Some(uifx_bar_lbl.clone().upcast::<Control>()));
 
         let viewport_uifx_image = Image::new();
         viewport_uifx_image.set_stretch(Stretch::Uniform);
@@ -1143,7 +1150,7 @@ impl RayTracingStudio {
             &format!("{:.2}", ui_fx_params.ior),
             44.0,
         );
-        let uifx_disp_sl = compact_slider(0.0, 1.0, ui_fx_params.dispersion as f64);
+        let uifx_disp_sl = compact_slider(0.0, 0.16, ui_fx_params.dispersion as f64);
         let (uifx_disp_cell, uifx_disp_lbl) = slider_editor_cell(
             uifx_disp_sl.clone(),
             &format!("{:.2}", ui_fx_params.dispersion),
@@ -1909,6 +1916,7 @@ impl RayTracingStudio {
             viewport_context_menu,
             viewport_uifx_stage,
             viewport_uifx_image,
+            uifx_bar_lbl,
             viewport_nanite_stage,
             viewport_nanite_image,
             nanite_hud_line1,
@@ -1990,13 +1998,21 @@ impl RayTracingStudio {
             uifx_mode_buttons,
             uifx_anim_cb,
             uifx_ior_lbl,
+            uifx_ior_sl: uifx_ior_sl.clone(),
             uifx_disp_lbl,
+            uifx_disp_sl: uifx_disp_sl.clone(),
             uifx_rough_lbl,
+            uifx_rough_sl: uifx_rough_sl.clone(),
             uifx_lz_lbl,
+            uifx_lz_sl: uifx_lz_sl.clone(),
             uifx_lrad_lbl,
+            uifx_lrad_sl: uifx_lrad_sl.clone(),
             uifx_elev_lbl,
+            uifx_elev_sl: uifx_elev_sl.clone(),
             uifx_bevel_lbl,
+            uifx_bevel_sl: uifx_bevel_sl.clone(),
             uifx_gi_lbl,
+            uifx_gi_sl: uifx_gi_sl.clone(),
             nanite_vis_buttons,
             nanite_err_lbl,
             nanite_swhw_lbl,
@@ -2635,12 +2651,61 @@ impl RayTracingStudio {
                 self.load_preset_scene(preset);
             }
             StudioRibbonCommand::SelectUiFxMode(mode) => {
+                let p = UiEffectParams::for_mode(mode);
                 {
                     let mut st = self.state.borrow_mut();
-                    st.ui_fx_params.mode = mode;
+                    st.ui_fx_params = p;
                     st.active_menu_set = 1;
                     st.active_workspace = StudioWorkspacePreset::UiRayTracedEffects;
                 }
+                {
+                    let _sync = CellBoolGuard::enter(&self.syncing_controls);
+                    self.uifx_anim_cb.set_is_checked(Some(p.animate_light));
+                    self.uifx_ior_sl.set_value(p.ior as f64);
+                    self.uifx_ior_lbl.set_text(Some(&format!("{:.2}", p.ior)));
+                    self.uifx_disp_sl.set_value(p.dispersion as f64);
+                    self.uifx_disp_lbl
+                        .set_text(Some(&format!("{:.2}", p.dispersion)));
+                    self.uifx_rough_sl.set_value(p.roughness as f64);
+                    self.uifx_rough_lbl
+                        .set_text(Some(&format!("{:.2}", p.roughness)));
+                    self.uifx_lz_sl.set_value(p.light_height as f64);
+                    self.uifx_lz_lbl
+                        .set_text(Some(&format!("{:.2}", p.light_height)));
+                    self.uifx_lrad_sl.set_value(p.light_radius as f64);
+                    self.uifx_lrad_lbl
+                        .set_text(Some(&format!("{:.2}", p.light_radius)));
+                    self.uifx_elev_sl.set_value(p.elevation as f64);
+                    self.uifx_elev_lbl
+                        .set_text(Some(&format!("{:.2}", p.elevation)));
+                    self.uifx_bevel_sl.set_value(p.bevel as f64);
+                    self.uifx_bevel_lbl
+                        .set_text(Some(&format!("{:.2}", p.bevel)));
+                    self.uifx_gi_sl.set_value(p.gi_intensity as f64);
+                    self.uifx_gi_lbl
+                        .set_text(Some(&format!("{:.2}", p.gi_intensity)));
+                }
+                let (bar_hint, stage_bg) = if mode == UiRayTracingEffectMode::FerrofluidGlassTablet
+                {
+                    (
+                        "Optical Preview  ·  Ferrofluid Glass Bento (ProGPU Spectral RT)  ·  Drag to orbit light & parallax  ·  Click mode to reset",
+                        Color::from_rgb(0, 0, 0),
+                    )
+                } else {
+                    (
+                        "Optical Preview  ·  Move cursor to steer lens & light  ·  Adjust parameters in Attribute Editor",
+                        STUDIO_VIEWPORT_BG,
+                    )
+                };
+                self.uifx_bar_lbl.set_text(Some(bar_hint));
+                self.viewport_uifx_stage
+                    .set_background(Some(brush(stage_bg)));
+                self.cmd_result_lbl.set_text(Some(&format!(
+                    "// Result: Optical Shader -> '{}' ({}×{})",
+                    mode.title(),
+                    p.width,
+                    p.height
+                )));
                 self.dock.focus_document(DOCK_ID_VIEWPORT_UIFX);
                 self.dock.focus_right_tab(DOCK_ID_ATTRIBUTE_EDITOR);
                 self.ribbon_bar.select_tab_index(1);
@@ -4337,6 +4402,39 @@ impl RayTracingStudio {
 
     fn wire_viewport_uifx_interaction(self: &Rc<Self>) {
         let stage = self.viewport_uifx_stage.clone();
+        {
+            let s = Rc::downgrade(self);
+            stage.add_handler(
+                InputElement::pointer_pressed_event(),
+                move |_, e: &PointerPressedEventArgs| {
+                    let Some(studio) = s.upgrade() else { return };
+                    let pt = e.get_current_point(Some(&studio.viewport_uifx_stage));
+                    if !pt.properties.is_left_button_pressed {
+                        return;
+                    }
+                    let bounds = studio.viewport_uifx_stage.bounds();
+                    if bounds.width > 10.0 && bounds.height > 10.0 {
+                        let u = (pt.position.x / bounds.width).clamp(0.0, 1.0) as f32;
+                        let v = (pt.position.y / bounds.height).clamp(0.0, 1.0) as f32;
+                        let turned_off_anim = {
+                            let Ok(mut st) = studio.state.try_borrow_mut() else {
+                                return;
+                            };
+                            st.ui_fx_params.pointer_x = u;
+                            st.ui_fx_params.pointer_y = v;
+                            let was_anim = st.ui_fx_params.animate_light;
+                            st.ui_fx_params.animate_light = false;
+                            was_anim
+                        };
+                        if turned_off_anim {
+                            let _sync = CellBoolGuard::enter(&studio.syncing_controls);
+                            studio.uifx_anim_cb.set_is_checked(Some(false));
+                        }
+                        studio.render_one_step(false);
+                    }
+                },
+            );
+        }
         let s = Rc::downgrade(self);
         stage.add_handler(
             InputElement::pointer_moved_event(),
@@ -4345,6 +4443,16 @@ impl RayTracingStudio {
                 let pt = e.get_current_point(Some(&studio.viewport_uifx_stage));
                 let bounds = studio.viewport_uifx_stage.bounds();
                 if bounds.width > 10.0 && bounds.height > 10.0 {
+                    let is_ferro = studio
+                        .state
+                        .try_borrow()
+                        .map(|st| {
+                            st.ui_fx_params.mode == UiRayTracingEffectMode::FerrofluidGlassTablet
+                        })
+                        .unwrap_or(false);
+                    if is_ferro && !pt.properties.is_left_button_pressed {
+                        return;
+                    }
                     let u = (pt.position.x / bounds.width).clamp(0.0, 1.0) as f32;
                     let v = (pt.position.y / bounds.height).clamp(0.0, 1.0) as f32;
                     // Drop the mutable borrow BEFORE updating the checkbox so synchronous
@@ -5353,8 +5461,14 @@ impl RayTracingStudio {
             if st.paused {
                 (false, false, None)
             } else if is_uifx {
-                st.ui_fx_params.time += 0.024;
-                (true, false, None)
+                if st.ui_fx_params.animate_light
+                    || st.ui_fx_params.mode != UiRayTracingEffectMode::FerrofluidGlassTablet
+                {
+                    st.ui_fx_params.time += 0.024;
+                }
+                let p = st.ui_fx_params;
+                let keep_alive = st.ui_fx_engine.needs_tick(&p);
+                (keep_alive, false, None)
             } else if is_nanite {
                 st.nanite_config.time += 0.024;
                 let need_init = st.nanite_engine.is_none();
