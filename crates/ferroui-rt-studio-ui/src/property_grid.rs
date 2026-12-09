@@ -202,6 +202,25 @@ pub fn build_property_tree_grid_with_source(
     (grid, source)
 }
 
+/// Replace the root sections of an existing property `TreeDataGrid` source (used for
+/// context-aware Attribute Editor panels) and expand either all or only the first section.
+pub fn set_property_grid_sections(
+    source: &Rc<HierarchicalTreeDataGridSource<PropertyRow>>,
+    sections: Vec<Rc<PropertyRow>>,
+    expand_all: bool,
+) {
+    let section_count = sections.len();
+    let models = Rc::new(FerroList::from_items(sections)) as Models<PropertyRow>;
+    source.set_items(models);
+    if expand_all {
+        for i in 0..section_count {
+            source.expand(&IndexPath::from_indexes(&[i as i32]));
+        }
+    } else if section_count > 0 {
+        source.expand(&IndexPath::from_indexes(&[0]));
+    }
+}
+
 /// Build a Studio `TreeDataGrid` property panel with collapsible sections and live inline editors.
 pub fn build_property_tree_grid(
     col0_title: &str,

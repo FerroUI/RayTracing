@@ -1,8 +1,8 @@
 //! Complete 3D DCC Workstation built on:
 //! - Custom **WinUI 3** dark slate theme (`ferroui-theme-studio`)
-//! - **`FerroRibbon`** (6 Streamlined DCC Shelf Ribbon Tabs)
+//! - **`FerroRibbon`** (4 Production DCC Shelf Ribbon Tabs)
 //! - **`FerroDock`** (dockable, resizable, pinnable Outliner / Modeling Toolkit / Viewport / Channel Box / Attribute Editor / Render Settings)
-//! - **`TreeDataGrid`** (hierarchical DAG Outliner + Channel Box / Attribute Editor / Render Settings property panels)
+//! - **`TreeDataGrid`** (hierarchical DAG Outliner + Channel Box / Context-Aware Attribute Editor / Render Settings property panels)
 //! - Authentic Studio Left Tool Box, Viewport Panel Menu Bar, Time Slider, Script Command Line, and Help/Status Line.
 
 use crate::dock_layout::{
@@ -13,7 +13,8 @@ use crate::dock_layout::{
 use crate::menu_status::{StudioHeaderBars, build_viewport_context_menu};
 use crate::outliner::{OutlinerCallbacks, OutlinerPanel};
 use crate::property_grid::{
-    PropertyRow, build_property_tree_grid, build_property_tree_grid_with_source, slider_editor_cell,
+    PropertyRow, build_property_tree_grid, build_property_tree_grid_with_source,
+    set_property_grid_sections, slider_editor_cell,
 };
 use crate::ribbon::{StudioRibbonBar, StudioRibbonCommand};
 use crate::timeline::{StudioTimelineBar, TimelineCallbacks};
@@ -51,8 +52,8 @@ use ferroui_rt_engine::{FrameTelemetry, StudioRayTracingEngine, StudioRenderConf
 use ferroui_rt_ui_effects::{UiEffectParams, UiRayTracingEffectMode, UiRayTracingEffectsEngine};
 use ferroui_theme_studio::icons::{
     ICON_DAG_MESH, ICON_FRAME_ALL, ICON_FRAME_SELECTED, ICON_LAYOUT_CLASSIC, ICON_LAYOUT_LOOKDEV,
-    ICON_LAYOUT_SINGLE, ICON_LAYOUT_UIFX, ICON_MOVE, ICON_NANITE_CLUSTER, ICON_OBJ_MESH,
-    ICON_ROTATE, ICON_SCALE, ICON_SELECT, render_vector_icon,
+    ICON_LAYOUT_MODELING, ICON_LAYOUT_SINGLE, ICON_MOVE, ICON_ROTATE, ICON_SCALE, ICON_SELECT,
+    render_vector_icon,
 };
 use ferroui_theme_studio::tokens::{
     STUDIO_ACCENT, STUDIO_AXIS_X, STUDIO_AXIS_Y, STUDIO_AXIS_Z, STUDIO_BADGE_AMBER,
@@ -245,11 +246,18 @@ pub struct RayTracingStudio {
     extrude_lbl: Ref<TextBlock>,
     extrude_sl: Ref<Slider>,
 
-    // Attribute Editor Node History Tabs & TreeDataGrid controls
+    // Attribute Editor Node History Tabs & Context-Aware TreeDataGrid controls
     ae_node_tab_btn: Ref<Button>,
     ae_node_tab_lbl: Ref<TextBlock>,
     ae_section_buttons: Vec<(usize, Ref<Button>)>,
     ae_grid_source: Rc<HierarchicalTreeDataGridSource<PropertyRow>>,
+    ae_sec_surface: Rc<PropertyRow>,
+    ae_sec_lighting: Rc<PropertyRow>,
+    ae_sec_optics: Rc<PropertyRow>,
+    ae_sec_virtual_geo: Rc<PropertyRow>,
+    ae_sec_mesh: Rc<PropertyRow>,
+    ae_last_doc_id: RefCell<String>,
+    ae_visible_section_ids: RefCell<Vec<usize>>,
     mat_kind_buttons: Vec<(MaterialKind, Ref<Button>)>,
     mat_swatch: Ref<Border>,
     mat_r_lbl: Ref<TextBlock>,
@@ -546,6 +554,7 @@ impl RayTracingStudio {
             ("Smooth Normals", StudioRibbonCommand::ToggleSmoothNormals),
             ("Duplicate", StudioRibbonCommand::Duplicate),
             ("Delete", StudioRibbonCommand::Delete),
+            ("Import Mesh...", StudioRibbonCommand::ImportObjFileDialog),
         ] {
             mtk_mesh_wrap.children().add(make_mtk_btn(lbl, cmd));
         }
@@ -589,23 +598,6 @@ impl RayTracingStudio {
         mtk_stack.children().add(studio_frame_layout(
             "Surface Shaders",
             &mtk_mat_wrap.upcast::<Control>(),
-        ));
-
-        // 5. Wavefront OBJ Pipeline section
-        let mtk_obj_wrap = WrapPanel::new();
-        let mtk_import_obj = make_mtk_btn(
-            "Import .OBJ / .MTL...",
-            StudioRibbonCommand::ImportObjFileDialog,
-        );
-        mtk_import_obj.set_background(Some(brush(STUDIO_ACCENT)));
-        mtk_obj_wrap.children().add(mtk_import_obj);
-        mtk_obj_wrap.children().add(make_mtk_btn(
-            "Send to Ray Tracer",
-            StudioRibbonCommand::SendObjToRayTracer,
-        ));
-        mtk_stack.children().add(studio_frame_layout(
-            "Wavefront OBJ",
-            &mtk_obj_wrap.upcast::<Control>(),
         ));
 
         let modeling_toolkit_scroll = ScrollViewer::new();
@@ -658,7 +650,7 @@ impl RayTracingStudio {
             .add(viewport_chrome.icon_toolbar.clone());
         viewport_3d_pane.children().add(viewport_3d_stage.clone());
 
-        // UI Optics Document Pane
+        // Optical Preview Document Pane
         let uifx_bar = Border::new();
         uifx_bar.set_background(Some(brush(STUDIO_CHROME_BG)));
         uifx_bar.set_border_brush(Some(brush(STUDIO_BORDER_STRONG)));
@@ -666,7 +658,7 @@ impl RayTracingStudio {
         uifx_bar.set_padding(Thickness::new(8.0, 3.0, 8.0, 3.0));
         uifx_bar.set_child(Some(
             mono_label(
-                "UI Optics  ·  Move cursor to steer 3D optical lens & area light  ·  Switch modes via Samples menu or UI Optics shelf",
+                "Optical Preview  ·  Move cursor to steer lens & light  ·  Adjust parameters in Attribute Editor",
                 10.5,
                 STUDIO_TEXT_PRIMARY,
             )
@@ -697,7 +689,7 @@ impl RayTracingStudio {
             .children()
             .add(viewport_uifx_stage.clone());
 
-        // Nanite 100M+ Virtualized Geometry Document Pane
+        // Virtual Geometry Document Pane
         let nanite_bar = Border::new();
         nanite_bar.set_background(Some(brush(STUDIO_CHROME_BG)));
         nanite_bar.set_border_brush(Some(brush(STUDIO_BORDER_STRONG)));
@@ -705,7 +697,7 @@ impl RayTracingStudio {
         nanite_bar.set_padding(Thickness::new(8.0, 3.0, 8.0, 3.0));
         nanite_bar.set_child(Some(
             mono_label(
-                "Nanite Virtualized Geometry  ·  LMB Orbit · Shift+LMB Pan · Wheel Dolly  ·  128-Tri Cluster DAG + Hi-Z",
+                "Virtual Geometry  ·  LMB Orbit · Shift+LMB Pan · Wheel Zoom",
                 10.5,
                 STUDIO_TEXT_PRIMARY,
             )
@@ -718,12 +710,12 @@ impl RayTracingStudio {
         viewport_nanite_image.set_vertical_alignment(VerticalAlignment::Stretch);
 
         let nanite_hud_line1 = mono_label(
-            "Virtual: 12.8M tris  ·  Rendered: --  ·  SW: -- / HW: -- clusters",
+            "Virtual: --  ·  Rendered: --  ·  SW: -- / HW: -- clusters",
             10.5,
             Color::from_rgb(0xE8, 0xF4, 0xFF),
         );
         let nanite_hud_line2 = mono_label(
-            "GPU Indirect · Ready (switch scenes & debug views in Nanite 100M+ shelf)",
+            "GPU Indirect · Ready",
             10.0,
             Color::from_rgb(0x8E, 0xD2, 0xF8),
         );
@@ -769,7 +761,7 @@ impl RayTracingStudio {
             .children()
             .add(viewport_nanite_stage.clone());
 
-        // Wavefront OBJ — Hardware wgpu 31 PBR + Free-Form NURBS/Bezier Viewport Pane
+        // Mesh Viewer Viewport Pane
         let obj_bar = Border::new();
         obj_bar.set_background(Some(brush(STUDIO_CHROME_BG)));
         obj_bar.set_border_brush(Some(brush(STUDIO_BORDER_STRONG)));
@@ -777,7 +769,7 @@ impl RayTracingStudio {
         obj_bar.set_padding(Thickness::new(8.0, 3.0, 8.0, 3.0));
         obj_bar.set_child(Some(
             mono_label(
-                "Wavefront OBJ / MTL (4× MSAA PBR)  ·  LMB Orbit · Shift+LMB Pan · Wheel Dolly  ·  Drop .obj/.mtl",
+                "Mesh Viewer  ·  LMB Orbit · Shift+LMB Pan · Wheel Zoom  ·  Drop .obj/.mtl",
                 10.5,
                 STUDIO_TEXT_PRIMARY,
             )
@@ -789,13 +781,9 @@ impl RayTracingStudio {
         viewport_obj_image.set_horizontal_alignment(HorizontalAlignment::Stretch);
         viewport_obj_image.set_vertical_alignment(VerticalAlignment::Stretch);
 
-        let obj_hud_line1 = mono_label(
-            "OBJ: PBR_Showcase.obj  ·  Loading wgpu 31 PBR pipeline...",
-            10.5,
-            Color::from_rgb(0xE8, 0xF4, 0xFF),
-        );
+        let obj_hud_line1 = mono_label("Mesh: Ready", 10.5, Color::from_rgb(0xE8, 0xF4, 0xFF));
         let obj_hud_line2 = mono_label(
-            "Full Spec: N-gons, s groups, vtx colors, NURBS surf/curv, l/p, MTL PBR+maps -> RT & Nanite",
+            "PBR Shaded · Ready",
             10.0,
             Color::from_rgb(0x8E, 0xD2, 0xF8),
         );
@@ -1234,14 +1222,14 @@ impl RayTracingStudio {
         );
         let nanite_orbit_cb = studio_checkbox("Auto Orbit Camera", false);
 
-        // Wavefront OBJ / MTL Attribute Editor controls
+        // Mesh Asset Attribute Editor controls
         let obj_stats_lbl = wrapped_label(
-            "PBR_Showcase.obj (ready)",
+            "No mesh loaded",
             10.5,
             FontWeight::Normal,
             STUDIO_TEXT_PRIMARY,
         );
-        let obj_import_btn = studio_button("Import .OBJ / .MTL File...");
+        let obj_import_btn = studio_button("Import Mesh (.obj)...");
         obj_import_btn.set_padding(Thickness::new(7.0, 3.0, 7.0, 3.0));
         obj_import_btn.set_font_size(10.5);
         obj_import_btn.set_background(Some(brush(STUDIO_ACCENT)));
@@ -1264,19 +1252,19 @@ impl RayTracingStudio {
         let obj_orbit_cb = studio_checkbox("Auto Orbit Turntable", false);
 
         let obj_pipe_wrap = WrapPanel::new();
-        let obj_send_rt_btn = studio_button("Send to Ray Tracer");
+        let obj_send_rt_btn = studio_button("Send to Scene");
         obj_send_rt_btn.set_margin(Thickness::new(0.0, 0.0, 3.0, 3.0));
         obj_send_rt_btn.set_padding(Thickness::new(6.0, 2.0, 6.0, 2.0));
         obj_send_rt_btn.set_font_size(10.0);
-        let obj_send_nanite1_btn = studio_button("Nanite 1x");
+        let obj_send_nanite1_btn = studio_button("Virtual 1x");
         obj_send_nanite1_btn.set_margin(Thickness::new(0.0, 0.0, 3.0, 3.0));
         obj_send_nanite1_btn.set_padding(Thickness::new(6.0, 2.0, 6.0, 2.0));
         obj_send_nanite1_btn.set_font_size(10.0);
-        let obj_send_nanite64_btn = studio_button("Nanite 64x");
+        let obj_send_nanite64_btn = studio_button("Virtual 64x");
         obj_send_nanite64_btn.set_margin(Thickness::new(0.0, 0.0, 3.0, 3.0));
         obj_send_nanite64_btn.set_padding(Thickness::new(6.0, 2.0, 6.0, 2.0));
         obj_send_nanite64_btn.set_font_size(10.0);
-        let obj_send_nanite256_btn = studio_button("Nanite 256x");
+        let obj_send_nanite256_btn = studio_button("Virtual 256x");
         obj_send_nanite256_btn.set_margin(Thickness::new(0.0, 0.0, 3.0, 3.0));
         obj_send_nanite256_btn.set_padding(Thickness::new(6.0, 2.0, 6.0, 2.0));
         obj_send_nanite256_btn.set_font_size(10.0);
@@ -1285,87 +1273,88 @@ impl RayTracingStudio {
         obj_pipe_wrap.children().add(obj_send_nanite64_btn.clone());
         obj_pipe_wrap.children().add(obj_send_nanite256_btn.clone());
 
+        let ae_sec_surface = PropertyRow::section(
+            "Surface Shader",
+            "PBR",
+            vec![
+                PropertyRow::item("Shader Type", None, mat_kind_wrap.upcast()),
+                PropertyRow::item("Base Swatch", None, mat_swatch.clone().upcast()),
+                PropertyRow::item("Color R", Some(STUDIO_AXIS_X), mat_r_cell),
+                PropertyRow::item("Color G", Some(STUDIO_AXIS_Y), mat_g_cell),
+                PropertyRow::item("Color B", Some(STUDIO_AXIS_Z), mat_b_cell),
+                PropertyRow::item("Roughness", None, mat_rough_cell),
+                PropertyRow::item("IOR", None, mat_ior_cell),
+                PropertyRow::item("Emission", None, mat_emissive_cell),
+                PropertyRow::item("Presets", None, mat_presets_wrap.upcast()),
+            ],
+        );
+        let ae_sec_lighting = PropertyRow::section(
+            "Lighting & Sky",
+            "Env",
+            vec![
+                PropertyRow::item("Light Rigs", None, light_rigs_wrap.upcast()),
+                PropertyRow::item("Sun Elevation", None, sun_elev_cell),
+                PropertyRow::item("Sun Azimuth", None, sun_azim_cell),
+                PropertyRow::item("Sun Intensity", None, sun_int_cell),
+                PropertyRow::item("Sun Softness", None, sun_rad_cell),
+                PropertyRow::item("Sky Ambient", None, amb_int_cell),
+                PropertyRow::item("Key Light", None, pt_int_cell),
+                PropertyRow::item("Key Height Y", None, pt_y_cell),
+            ],
+        );
+        let ae_sec_optics = PropertyRow::section(
+            "Optical Shader",
+            "FX",
+            vec![
+                PropertyRow::item("Shader Mode", None, uifx_modes_wrap.upcast()),
+                PropertyRow::item("Animation", None, uifx_anim_cb.clone().upcast()),
+                PropertyRow::item("Glass IOR", None, uifx_ior_cell),
+                PropertyRow::item("Dispersion", None, uifx_disp_cell),
+                PropertyRow::item("Roughness", None, uifx_rough_cell),
+                PropertyRow::item("Light Height", None, uifx_lz_cell),
+                PropertyRow::item("Light Radius", None, uifx_lrad_cell),
+                PropertyRow::item("Elevation", None, uifx_elev_cell),
+                PropertyRow::item("Bevel Width", None, uifx_bevel_cell),
+                PropertyRow::item("Neon GI", None, uifx_gi_cell),
+            ],
+        );
+        let ae_sec_virtual_geo = PropertyRow::section(
+            "Virtual Geometry",
+            "LOD",
+            vec![
+                PropertyRow::item("View Mode", None, nanite_vis_wrap.upcast()),
+                PropertyRow::item("LOD Error", None, nanite_err_cell),
+                PropertyRow::item("SW/HW Split", None, nanite_swhw_cell),
+                PropertyRow::item("Freeze Cull", None, nanite_freeze_cb.clone().upcast()),
+                PropertyRow::item("Hi-Z Occl", None, nanite_hiz_cb.clone().upcast()),
+                PropertyRow::item("Cone Cull", None, nanite_cone_cb.clone().upcast()),
+                PropertyRow::item("Turntable", None, nanite_orbit_cb.clone().upcast()),
+            ],
+        );
+        let ae_sec_mesh = PropertyRow::section(
+            "Mesh Asset",
+            "I/O",
+            vec![
+                PropertyRow::item("Active Asset", None, obj_stats_lbl.clone().upcast()),
+                PropertyRow::item("Load File", None, obj_import_btn.clone().upcast()),
+                PropertyRow::item("Shading Mode", None, obj_modes_wrap.upcast()),
+                PropertyRow::item("Curves / l", None, obj_curves_cb.clone().upcast()),
+                PropertyRow::item("Points / p", None, obj_points_cb.clone().upcast()),
+                PropertyRow::item("Studio Floor", None, obj_floor_cb.clone().upcast()),
+                PropertyRow::item("Turntable", None, obj_orbit_cb.clone().upcast()),
+                PropertyRow::item("Pipeline", None, obj_pipe_wrap.upcast()),
+            ],
+        );
+
+        // Start Attribute Editor cleanly scoped to the default `persp` viewport (Surface + Lighting only!)
         let (attribute_editor_grid, ae_grid_source) = build_property_tree_grid_with_source(
             "Attribute",
             "Control",
-            vec![
-                PropertyRow::section(
-                    "Surface Shader",
-                    "PBR",
-                    vec![
-                        PropertyRow::item("Shader Type", None, mat_kind_wrap.upcast()),
-                        PropertyRow::item("Base Swatch", None, mat_swatch.clone().upcast()),
-                        PropertyRow::item("Color R", Some(STUDIO_AXIS_X), mat_r_cell),
-                        PropertyRow::item("Color G", Some(STUDIO_AXIS_Y), mat_g_cell),
-                        PropertyRow::item("Color B", Some(STUDIO_AXIS_Z), mat_b_cell),
-                        PropertyRow::item("Roughness", None, mat_rough_cell),
-                        PropertyRow::item("IOR", None, mat_ior_cell),
-                        PropertyRow::item("Emission", None, mat_emissive_cell),
-                        PropertyRow::item("Presets", None, mat_presets_wrap.upcast()),
-                    ],
-                ),
-                PropertyRow::section(
-                    "Lighting & Sky",
-                    "Rig",
-                    vec![
-                        PropertyRow::item("Light Rigs", None, light_rigs_wrap.upcast()),
-                        PropertyRow::item("Sun Elevation", None, sun_elev_cell),
-                        PropertyRow::item("Sun Azimuth", None, sun_azim_cell),
-                        PropertyRow::item("Sun Intensity", None, sun_int_cell),
-                        PropertyRow::item("Sun Softness", None, sun_rad_cell),
-                        PropertyRow::item("Sky Ambient", None, amb_int_cell),
-                        PropertyRow::item("Key Light", None, pt_int_cell),
-                        PropertyRow::item("Key Height Y", None, pt_y_cell),
-                    ],
-                ),
-                PropertyRow::section(
-                    "UI RT Optics",
-                    "WGSL",
-                    vec![
-                        PropertyRow::item("Shader Mode", None, uifx_modes_wrap.upcast()),
-                        PropertyRow::item("Animation", None, uifx_anim_cb.clone().upcast()),
-                        PropertyRow::item("Glass IOR", None, uifx_ior_cell),
-                        PropertyRow::item("Dispersion", None, uifx_disp_cell),
-                        PropertyRow::item("Roughness", None, uifx_rough_cell),
-                        PropertyRow::item("Light Height", None, uifx_lz_cell),
-                        PropertyRow::item("Light Radius", None, uifx_lrad_cell),
-                        PropertyRow::item("Elevation", None, uifx_elev_cell),
-                        PropertyRow::item("Bevel Width", None, uifx_bevel_cell),
-                        PropertyRow::item("Neon GI", None, uifx_gi_cell),
-                    ],
-                ),
-                PropertyRow::section(
-                    "Nanite Geometry",
-                    "100M+",
-                    vec![
-                        PropertyRow::item("View Mode", None, nanite_vis_wrap.upcast()),
-                        PropertyRow::item("LOD Error", None, nanite_err_cell),
-                        PropertyRow::item("SW/HW Split", None, nanite_swhw_cell),
-                        PropertyRow::item("Freeze Cull", None, nanite_freeze_cb.clone().upcast()),
-                        PropertyRow::item("Hi-Z Occl", None, nanite_hiz_cb.clone().upcast()),
-                        PropertyRow::item("Cone Cull", None, nanite_cone_cb.clone().upcast()),
-                        PropertyRow::item("Turntable", None, nanite_orbit_cb.clone().upcast()),
-                    ],
-                ),
-                PropertyRow::section(
-                    "Wavefront OBJ",
-                    "wgpu",
-                    vec![
-                        PropertyRow::item("Active Asset", None, obj_stats_lbl.clone().upcast()),
-                        PropertyRow::item("Load File", None, obj_import_btn.clone().upcast()),
-                        PropertyRow::item("Shading Mode", None, obj_modes_wrap.upcast()),
-                        PropertyRow::item("Curves / l", None, obj_curves_cb.clone().upcast()),
-                        PropertyRow::item("Points / p", None, obj_points_cb.clone().upcast()),
-                        PropertyRow::item("Studio Floor", None, obj_floor_cb.clone().upcast()),
-                        PropertyRow::item("Turntable", None, obj_orbit_cb.clone().upcast()),
-                        PropertyRow::item("Cross-Engine", None, obj_pipe_wrap.upcast()),
-                    ],
-                ),
-            ],
+            vec![ae_sec_surface.clone(), ae_sec_lighting.clone()],
             true,
         );
 
-        // Classic Attribute Editor Node-History Tab Strip (uses TextBlock child so `_` in `Cube_09` is preserved!)
+        // Classic Attribute Editor Node-History Tab Strip (dynamically scoped to the active viewport)
         let ae_tab_strip = h_strip(2.0);
         let ae_node_tab_lbl = label("pSphere1", 10.0, FontWeight::SemiBold, STUDIO_TEXT_BRIGHT);
         let ae_node_tab_btn = studio_button("");
@@ -1377,14 +1366,17 @@ impl RayTracingStudio {
         let mut ae_section_buttons = Vec::new();
         for (sec_idx, title) in [
             (0usize, "Surface"),
-            (1usize, "Sky"),
-            (2usize, "Optics"),
-            (3usize, "Nanite"),
-            (4usize, "OBJ"),
+            (1usize, "Lighting"),
+            (2usize, "Optical"),
+            (3usize, "Virtual Geo"),
+            (4usize, "Mesh"),
         ] {
             let b = studio_button(title);
             b.set_padding(Thickness::new(5.0, 2.0, 5.0, 2.0));
             b.set_font_size(10.0);
+            if sec_idx >= 2 {
+                b.set_is_visible(false);
+            }
             ae_tab_strip.children().add(b.clone());
             ae_section_buttons.push((sec_idx, b));
         }
@@ -1499,7 +1491,7 @@ impl RayTracingStudio {
             FontWeight::Normal,
             STUDIO_TEXT_SECONDARY,
         );
-        let caps_card = studio_frame_layout("ProGPU 3-Way Parity", &caps_text);
+        let caps_card = studio_frame_layout("Hardware Capabilities", &caps_text);
 
         let render_settings_grid = build_property_tree_grid(
             "Setting",
@@ -1507,7 +1499,7 @@ impl RayTracingStudio {
             vec![
                 PropertyRow::section(
                     "Render Engine",
-                    "wgpu 31",
+                    "Ray",
                     vec![
                         PropertyRow::item("RT Tier", None, tier_wrap.upcast()),
                         PropertyRow::item("Resolution", None, res_wrap.upcast()),
@@ -1605,44 +1597,25 @@ impl RayTracingStudio {
         }
         toolbox_stack.children().add(h_divider());
 
-        let tb_ws_classic =
-            toolbox_icon_button(ICON_LAYOUT_CLASSIC, 17.0, "Layout: Studio Classic 3D");
-        let tb_ws_render =
-            toolbox_icon_button(ICON_LAYOUT_LOOKDEV, 17.0, "Layout: Rendering / LookDev");
-        let tb_ws_uifx = toolbox_icon_button(ICON_LAYOUT_UIFX, 17.0, "Layout: UI Optics Lab");
-        let tb_ws_nanite = toolbox_icon_button(
-            ICON_NANITE_CLUSTER,
-            17.0,
-            "Layout: Nanite 100M+ Virtualized Geometry",
-        );
-        let tb_ws_obj = toolbox_icon_button(
-            ICON_OBJ_MESH,
-            17.0,
-            "Layout: Wavefront OBJ / MTL Studio (wgpu PBR -> RT & Nanite)",
-        );
-        let tb_ws_expert = toolbox_icon_button(ICON_LAYOUT_SINGLE, 17.0, "Layout: Expert Viewport");
+        let tb_ws_classic = toolbox_icon_button(ICON_LAYOUT_CLASSIC, 17.0, "Workspace: Classic");
+        let tb_ws_modeling = toolbox_icon_button(ICON_LAYOUT_MODELING, 17.0, "Workspace: Modeling");
+        let tb_ws_render = toolbox_icon_button(ICON_LAYOUT_LOOKDEV, 17.0, "Workspace: Rendering");
+        let tb_ws_expert = toolbox_icon_button(ICON_LAYOUT_SINGLE, 17.0, "Workspace: Expert");
         let tb_workspace_buttons = vec![
             (StudioWorkspacePreset::Classic3D, tb_ws_classic.clone()),
+            (
+                StudioWorkspacePreset::ModelingStandard,
+                tb_ws_modeling.clone(),
+            ),
             (
                 StudioWorkspacePreset::RenderingLookDev,
                 tb_ws_render.clone(),
             ),
-            (
-                StudioWorkspacePreset::UiRayTracedEffects,
-                tb_ws_uifx.clone(),
-            ),
-            (
-                StudioWorkspacePreset::NaniteVirtualGeo,
-                tb_ws_nanite.clone(),
-            ),
-            (StudioWorkspacePreset::WavefrontObjStudio, tb_ws_obj.clone()),
             (StudioWorkspacePreset::ExpertViewport, tb_ws_expert.clone()),
         ];
         toolbox_stack.children().add(tb_ws_classic.clone());
+        toolbox_stack.children().add(tb_ws_modeling.clone());
         toolbox_stack.children().add(tb_ws_render.clone());
-        toolbox_stack.children().add(tb_ws_uifx.clone());
-        toolbox_stack.children().add(tb_ws_nanite.clone());
-        toolbox_stack.children().add(tb_ws_obj.clone());
         toolbox_stack.children().add(tb_ws_expert.clone());
         toolbox_stack.children().add(h_divider());
 
@@ -1786,11 +1759,7 @@ impl RayTracingStudio {
         Grid::set_column(&cmd_run_btn, 2);
         cmd_grid.children().add(cmd_run_btn.clone());
 
-        let cmd_result_lbl = mono_label(
-            "// Ready — ProGPU wgpu 31 Ray Tracing Workstation",
-            10.5,
-            STUDIO_TEXT_SECONDARY,
-        );
+        let cmd_result_lbl = mono_label("// Ready", 10.5, STUDIO_TEXT_SECONDARY);
         let cmd_result_well = Border::new();
         cmd_result_well.set_background(Some(brush(STUDIO_INPUT_BG)));
         cmd_result_well.set_border_brush(Some(brush(STUDIO_BORDER_STRONG)));
@@ -1845,7 +1814,7 @@ impl RayTracingStudio {
         tier_badge.set_padding(Thickness::new(6.0, 1.0, 6.0, 1.0));
         tier_badge.set_child(Some(tier_badge_text.clone().upcast::<Control>()));
         status_left.children().add(tier_badge.clone());
-        let telemetry_text = mono_label("Initializing ProGPU...", 10.5, STUDIO_TEXT_PRIMARY);
+        let telemetry_text = mono_label("Initializing renderer...", 10.5, STUDIO_TEXT_PRIMARY);
         status_left.children().add(telemetry_text.clone());
         Grid::set_column(&status_left, 0);
         status_grid.children().add(status_left);
@@ -1983,6 +1952,13 @@ impl RayTracingStudio {
             ae_node_tab_lbl,
             ae_section_buttons,
             ae_grid_source,
+            ae_sec_surface,
+            ae_sec_lighting,
+            ae_sec_optics,
+            ae_sec_virtual_geo,
+            ae_sec_mesh,
+            ae_last_doc_id: RefCell::new(DOCK_ID_VIEWPORT_3D.to_owned()),
+            ae_visible_section_ids: RefCell::new(vec![0, 1]),
             mat_kind_buttons,
             mat_swatch,
             mat_r_lbl,
@@ -2083,10 +2059,8 @@ impl RayTracingStudio {
             mat_preset_buttons,
             light_rig_buttons,
             tb_ws_classic,
+            tb_ws_modeling,
             tb_ws_render,
-            tb_ws_uifx,
-            tb_ws_nanite,
-            tb_ws_obj,
             tb_ws_expert,
             tb_frame_btn,
             tb_fit_btn,
@@ -2122,7 +2096,7 @@ impl RayTracingStudio {
         self.root.clone()
     }
 
-    /// Focus the Nanite 100M+ Virtualized Geometry workspace, optionally switching preset and view mode.
+    /// Focus the Virtual Geometry workspace, optionally switching preset and view mode.
     pub fn focus_nanite_workspace(
         self: &Rc<Self>,
         preset: Option<NanitePresetScene>,
@@ -2139,13 +2113,10 @@ impl RayTracingStudio {
             self.handle_ribbon_command(StudioRibbonCommand::SetNaniteVisMode(m));
         }
         self.ribbon_bar.select_tab_index(3);
-        // Expand the NANITE VIRTUAL GEO section in the Attribute Editor
-        self.ae_grid_source.collapse_all();
-        self.ae_grid_source.expand(&IndexPath::new(3));
         self.refresh_chrome_states();
     }
 
-    /// Focus the Wavefront OBJ / MTL workspace (`wgpu 31` 4× MSAA PBR), optionally loading a built-in sample.
+    /// Focus the Mesh Viewer workspace, optionally loading a built-in sample.
     pub fn focus_obj_workspace(self: &Rc<Self>, preset: Option<ObjSamplePreset>) {
         if let Some(p) = preset {
             self.handle_ribbon_command(StudioRibbonCommand::LoadObjSample(p));
@@ -2154,13 +2125,11 @@ impl RayTracingStudio {
                 StudioWorkspacePreset::WavefrontObjStudio,
             ));
         }
-        self.ribbon_bar.select_tab_index(4);
-        self.ae_grid_source.collapse_all();
-        self.ae_grid_source.expand(&IndexPath::new(4));
+        self.ribbon_bar.select_tab_index(3);
         self.refresh_chrome_states();
     }
 
-    /// Load an arbitrary parsed Wavefront [`ObjScene`] into the OBJ viewport (`wgpu 31` PBR) and focus it.
+    /// Load an arbitrary parsed Wavefront [`ObjScene`] into the Mesh Viewer viewport and focus it.
     pub fn load_obj_scene_into_studio(self: &Rc<Self>, scene: ObjScene) {
         let (name, tris, subs, mats, texs, curves, pts) = (
             scene.name.clone(),
@@ -2180,21 +2149,19 @@ impl RayTracingStudio {
                 st.obj_renderer = Some(ObjWgpuRenderer::new(scene));
             }
             st.obj_camera = cam;
-            st.active_menu_set = 4;
+            st.active_menu_set = 3;
             st.active_workspace = StudioWorkspacePreset::WavefrontObjStudio;
         }
         self.dock.focus_document(DOCK_ID_VIEWPORT_OBJ);
         self.dock.focus_right_tab(DOCK_ID_ATTRIBUTE_EDITOR);
-        self.ribbon_bar.select_tab_index(4);
-        self.ae_grid_source.collapse_all();
-        self.ae_grid_source.expand(&IndexPath::new(4));
+        self.ribbon_bar.select_tab_index(3);
         self.obj_stats_lbl.set_text(Some(&format!(
             "{name} ({tris} tris, {subs} sub, {mats} mtl, {texs} tex)"
         )));
         self.cmd_result_lbl
             .set_foreground(Some(brush(STUDIO_LIVE_GREEN)));
         self.cmd_result_lbl.set_text(Some(&format!(
-            "// Result: Loaded OBJ '{name}' ({tris} tris, {subs} submeshes, {mats} mtls, {texs} tex, {curves} curves, {pts} pts)"
+            "// Result: Loaded mesh '{name}' ({tris} tris, {subs} submeshes, {mats} mtls, {texs} tex, {curves} curves, {pts} pts)"
         )));
         self.refresh_chrome_states();
         self.render_one_step(false);
@@ -2328,21 +2295,19 @@ impl RayTracingStudio {
                 st.obj_renderer = Some(ObjWgpuRenderer::new(scene));
             }
             st.obj_camera = cam;
-            st.active_menu_set = 4;
+            st.active_menu_set = 3;
             st.active_workspace = StudioWorkspacePreset::WavefrontObjStudio;
         }
         self.dock.focus_document(DOCK_ID_VIEWPORT_OBJ);
         self.dock.focus_right_tab(DOCK_ID_ATTRIBUTE_EDITOR);
-        self.ribbon_bar.select_tab_index(4);
-        self.ae_grid_source.collapse_all();
-        self.ae_grid_source.expand(&IndexPath::new(4));
+        self.ribbon_bar.select_tab_index(3);
         self.obj_stats_lbl.set_text(Some(&format!(
             "{name} ({tris} tris, {subs} sub, {mats} mtl, {texs} tex)"
         )));
         self.cmd_result_lbl
             .set_foreground(Some(brush(STUDIO_LIVE_GREEN)));
         self.cmd_result_lbl.set_text(Some(&format!(
-            "// Result: Imported browser OBJ '{name}' ({tris} tris, {mats} mtls, {texs} tex)"
+            "// Result: Imported mesh '{name}' ({tris} tris, {mats} mtls, {texs} tex)"
         )));
         self.refresh_chrome_states();
         self.render_one_step(false);
@@ -2673,12 +2638,12 @@ impl RayTracingStudio {
                 {
                     let mut st = self.state.borrow_mut();
                     st.ui_fx_params.mode = mode;
-                    st.active_menu_set = 5;
+                    st.active_menu_set = 1;
                     st.active_workspace = StudioWorkspacePreset::UiRayTracedEffects;
                 }
                 self.dock.focus_document(DOCK_ID_VIEWPORT_UIFX);
                 self.dock.focus_right_tab(DOCK_ID_ATTRIBUTE_EDITOR);
-                self.ribbon_bar.select_tab_index(5);
+                self.ribbon_bar.select_tab_index(1);
                 self.refresh_chrome_states();
                 self.render_one_step(false);
             }
@@ -2706,7 +2671,7 @@ impl RayTracingStudio {
                 self.dock.focus_right_tab(DOCK_ID_ATTRIBUTE_EDITOR);
                 self.ribbon_bar.select_tab_index(3);
                 self.cmd_result_lbl.set_text(Some(&format!(
-                    "// Result: Loaded Nanite '{}' ({:.1}M virtual tris)",
+                    "// Result: Loaded '{}' ({:.1}M virtual tris)",
                     preset.title(),
                     total_tris as f64 / 1.0e6
                 )));
@@ -2786,7 +2751,7 @@ impl RayTracingStudio {
                 {
                     let mut st = self.state.borrow_mut();
                     st.obj_config.mode = mode;
-                    st.active_menu_set = 4;
+                    st.active_menu_set = 3;
                     st.active_workspace = StudioWorkspacePreset::WavefrontObjStudio;
                 }
                 self.dock.focus_document(DOCK_ID_VIEWPORT_OBJ);
@@ -2862,7 +2827,7 @@ impl RayTracingStudio {
                 self.cmd_result_lbl
                     .set_foreground(Some(brush(STUDIO_LIVE_GREEN)));
                 self.cmd_result_lbl.set_text(Some(&format!(
-                    "// Result: Sent OBJ '{obj_name}' to ProGPU Ray Tracer ({imported} meshes, {tris} tris, BLAS/TLAS/BVH)"
+                    "// Result: Sent '{obj_name}' to Scene ({imported} meshes, {tris} tris)"
                 )));
                 self.rebuild_outliner();
                 self.sync_inspector_from_document();
@@ -2905,12 +2870,10 @@ impl RayTracingStudio {
                 self.dock.focus_document(DOCK_ID_VIEWPORT_NANITE);
                 self.dock.focus_right_tab(DOCK_ID_ATTRIBUTE_EDITOR);
                 self.ribbon_bar.select_tab_index(3);
-                self.ae_grid_source.collapse_all();
-                self.ae_grid_source.expand(&IndexPath::new(3));
                 self.cmd_result_lbl
                     .set_foreground(Some(brush(STUDIO_LIVE_GREEN)));
                 self.cmd_result_lbl.set_text(Some(&format!(
-                    "// Result: Built Nanite Cluster DAG from OBJ '{obj_name}' ({:.2}M virtual tris, {insts} instances)",
+                    "// Result: Built virtual geometry from '{obj_name}' ({:.2}M virtual tris, {insts} instances)",
                     vtris as f64 / 1.0e6
                 )));
                 self.refresh_chrome_states();
@@ -2921,10 +2884,10 @@ impl RayTracingStudio {
                     StudioWorkspacePreset::Classic3D
                     | StudioWorkspacePreset::ModelingStandard
                     | StudioWorkspacePreset::ExpertViewport => 0,
+                    StudioWorkspacePreset::UiRayTracedEffects => 1,
                     StudioWorkspacePreset::RenderingLookDev => 2,
-                    StudioWorkspacePreset::NaniteVirtualGeo => 3,
-                    StudioWorkspacePreset::WavefrontObjStudio => 4,
-                    StudioWorkspacePreset::UiRayTracedEffects => 5,
+                    StudioWorkspacePreset::NaniteVirtualGeo
+                    | StudioWorkspacePreset::WavefrontObjStudio => 3,
                 };
                 {
                     let mut st = self.state.borrow_mut();
@@ -2933,13 +2896,6 @@ impl RayTracingStudio {
                 }
                 self.dock.apply_workspace(ws);
                 self.ribbon_bar.select_tab_index(target_tab);
-                if ws == StudioWorkspacePreset::WavefrontObjStudio {
-                    self.ae_grid_source.collapse_all();
-                    self.ae_grid_source.expand(&IndexPath::new(4));
-                } else if ws == StudioWorkspacePreset::NaniteVirtualGeo {
-                    self.ae_grid_source.collapse_all();
-                    self.ae_grid_source.expand(&IndexPath::new(3));
-                }
                 self.refresh_chrome_states();
                 self.render_one_step(false);
             }
@@ -2953,21 +2909,18 @@ impl RayTracingStudio {
             }
             StudioRibbonCommand::FocusViewportDoc(id) => {
                 self.dock.focus_document(&id);
-                if id == DOCK_ID_VIEWPORT_NANITE {
+                if id == DOCK_ID_VIEWPORT_NANITE || id == DOCK_ID_VIEWPORT_OBJ {
                     self.state.borrow_mut().active_menu_set = 3;
                     self.ribbon_bar.select_tab_index(3);
-                } else if id == DOCK_ID_VIEWPORT_OBJ {
-                    self.state.borrow_mut().active_menu_set = 4;
-                    self.ribbon_bar.select_tab_index(4);
                 } else if id == DOCK_ID_VIEWPORT_UIFX {
-                    self.state.borrow_mut().active_menu_set = 5;
-                    self.ribbon_bar.select_tab_index(5);
+                    self.state.borrow_mut().active_menu_set = 1;
+                    self.ribbon_bar.select_tab_index(1);
                 }
                 self.refresh_chrome_states();
                 self.render_one_step(false);
             }
             StudioRibbonCommand::SelectMenuSet(idx) => {
-                let clamped = idx.min(5);
+                let clamped = idx.min(3);
                 self.state.borrow_mut().active_menu_set = clamped;
                 self.ribbon_bar.select_tab_index(clamped);
                 self.refresh_chrome_states();
@@ -2984,27 +2937,7 @@ impl RayTracingStudio {
                         self.dock.focus_right_tab(DOCK_ID_RENDER_SETTINGS);
                         2
                     }
-                    "nanite_geo" => {
-                        self.dock.focus_document(DOCK_ID_VIEWPORT_NANITE);
-                        self.dock.focus_right_tab(DOCK_ID_ATTRIBUTE_EDITOR);
-                        self.ae_grid_source.collapse_all();
-                        self.ae_grid_source.expand(&IndexPath::new(3));
-                        3
-                    }
-                    "wavefront_obj" => {
-                        self.dock.focus_document(DOCK_ID_VIEWPORT_OBJ);
-                        self.dock.focus_right_tab(DOCK_ID_ATTRIBUTE_EDITOR);
-                        self.ae_grid_source.collapse_all();
-                        self.ae_grid_source.expand(&IndexPath::new(4));
-                        4
-                    }
-                    "ui_rt_effects" => {
-                        self.dock.focus_document(DOCK_ID_VIEWPORT_UIFX);
-                        self.dock.focus_right_tab(DOCK_ID_ATTRIBUTE_EDITOR);
-                        self.ae_grid_source.collapse_all();
-                        self.ae_grid_source.expand(&IndexPath::new(2));
-                        5
-                    }
+                    "geometry" => 3,
                     _ => {
                         self.dock.focus_document(DOCK_ID_VIEWPORT_3D);
                         0
@@ -3153,10 +3086,8 @@ impl RayTracingStudio {
         mat_preset_buttons: Vec<(MaterialPreset, Ref<Button>)>,
         light_rig_buttons: Vec<(LightingPreset, Ref<Button>)>,
         tb_ws_classic: Ref<Button>,
+        tb_ws_modeling: Ref<Button>,
         tb_ws_render: Ref<Button>,
-        tb_ws_uifx: Ref<Button>,
-        tb_ws_nanite: Ref<Button>,
-        tb_ws_obj: Ref<Button>,
         tb_ws_expert: Ref<Button>,
         tb_frame_btn: Ref<Button>,
         tb_fit_btn: Ref<Button>,
@@ -3210,40 +3141,20 @@ impl RayTracingStudio {
         }
         {
             let s = Rc::downgrade(self);
+            tb_ws_modeling.click(move |_, _| {
+                if let Some(studio) = s.upgrade() {
+                    studio.handle_ribbon_command(StudioRibbonCommand::ApplyWorkspace(
+                        StudioWorkspacePreset::ModelingStandard,
+                    ));
+                }
+            });
+        }
+        {
+            let s = Rc::downgrade(self);
             tb_ws_render.click(move |_, _| {
                 if let Some(studio) = s.upgrade() {
                     studio.handle_ribbon_command(StudioRibbonCommand::ApplyWorkspace(
                         StudioWorkspacePreset::RenderingLookDev,
-                    ));
-                }
-            });
-        }
-        {
-            let s = Rc::downgrade(self);
-            tb_ws_uifx.click(move |_, _| {
-                if let Some(studio) = s.upgrade() {
-                    studio.handle_ribbon_command(StudioRibbonCommand::ApplyWorkspace(
-                        StudioWorkspacePreset::UiRayTracedEffects,
-                    ));
-                }
-            });
-        }
-        {
-            let s = Rc::downgrade(self);
-            tb_ws_nanite.click(move |_, _| {
-                if let Some(studio) = s.upgrade() {
-                    studio.handle_ribbon_command(StudioRibbonCommand::ApplyWorkspace(
-                        StudioWorkspacePreset::NaniteVirtualGeo,
-                    ));
-                }
-            });
-        }
-        {
-            let s = Rc::downgrade(self);
-            tb_ws_obj.click(move |_, _| {
-                if let Some(studio) = s.upgrade() {
-                    studio.handle_ribbon_command(StudioRibbonCommand::ApplyWorkspace(
-                        StudioWorkspacePreset::WavefrontObjStudio,
                     ));
                 }
             });
@@ -3357,10 +3268,16 @@ impl RayTracingStudio {
             let idx = *sec_idx;
             btn.click(move |_, _| {
                 if let Some(studio) = s.upgrade() {
+                    let row_idx = studio
+                        .ae_visible_section_ids
+                        .borrow()
+                        .iter()
+                        .position(|id| *id == idx)
+                        .unwrap_or(0);
                     studio.ae_grid_source.collapse_all();
                     studio
                         .ae_grid_source
-                        .expand(&IndexPath::from_indexes(&[idx as i32]));
+                        .expand(&IndexPath::from_indexes(&[row_idx as i32]));
                     for (other_idx, other_btn) in &studio.ae_section_buttons {
                         other_btn.set_background(Some(brush(if *other_idx == idx {
                             STUDIO_ACCENT
@@ -4971,7 +4888,51 @@ impl RayTracingStudio {
             .set_is_checked(Some(cfg.enable_ambient_occlusion));
     }
 
+    /// Dynamically scope Attribute Editor sections and history tabs to the active viewport so
+    /// the default `persp` scene stays clean (Surface + Lighting only) while secondary viewports
+    /// expose their dedicated inspector sections on demand.
+    fn sync_attribute_editor_context(&self) {
+        let doc_id = self.dock.active_document_id();
+        if *self.ae_last_doc_id.borrow() == doc_id {
+            return;
+        }
+        *self.ae_last_doc_id.borrow_mut() = doc_id.clone();
+
+        let (sections, visible_ids, show_node_tab): (Vec<Rc<PropertyRow>>, Vec<usize>, bool) =
+            match doc_id.as_str() {
+                DOCK_ID_VIEWPORT_OBJ => (vec![self.ae_sec_mesh.clone()], vec![4], false),
+                DOCK_ID_VIEWPORT_NANITE => (vec![self.ae_sec_virtual_geo.clone()], vec![3], false),
+                DOCK_ID_VIEWPORT_UIFX => (vec![self.ae_sec_optics.clone()], vec![2], false),
+                _ => (
+                    vec![self.ae_sec_surface.clone(), self.ae_sec_lighting.clone()],
+                    vec![0, 1],
+                    true,
+                ),
+            };
+
+        set_property_grid_sections(&self.ae_grid_source, sections, true);
+        *self.ae_visible_section_ids.borrow_mut() = visible_ids.clone();
+        self.ae_node_tab_btn.set_is_visible(show_node_tab);
+        self.ae_node_tab_btn
+            .set_background(Some(brush(if show_node_tab {
+                STUDIO_ACCENT
+            } else {
+                STUDIO_BTN_IDLE
+            })));
+        for (sec_idx, btn) in &self.ae_section_buttons {
+            let vis = visible_ids.contains(sec_idx);
+            btn.set_is_visible(vis);
+            let highlight = !show_node_tab && visible_ids.first() == Some(sec_idx);
+            btn.set_background(Some(brush(if highlight {
+                STUDIO_ACCENT
+            } else {
+                STUDIO_BTN_IDLE
+            })));
+        }
+    }
+
     fn refresh_chrome_states(&self) {
+        self.sync_attribute_editor_context();
         // Snapshot chrome state and drop `self.state` BEFORE touching any Ribbon/Button/ComboBox widgets.
         let (
             active_tool,
@@ -5111,11 +5072,6 @@ impl RayTracingStudio {
             }
             self.mtk_snap_cb.set_is_checked(Some(snap_to_grid));
 
-            // Sync Ribbon Camera Preset toggles
-            for (v, t) in &self.ribbon_bar.view_toggles {
-                t.set_is_checked(Some(*v == view_label));
-            }
-
             // Sync IPR / Turntable / Playback toggles
             self.ribbon_bar.ipr_toggle.set_is_checked(Some(ipr_scaling));
             self.ribbon_bar
@@ -5173,7 +5129,7 @@ impl RayTracingStudio {
                 t.set_is_checked(Some(tone_mapping == *tm));
             }
 
-            // Sync UI RT Effects mode highlights
+            // Sync Optical Shader mode highlights
             for (m, btn) in &self.uifx_mode_buttons {
                 btn.set_background(Some(brush(if *m == cur_fx {
                     STUDIO_ACCENT
@@ -5181,11 +5137,8 @@ impl RayTracingStudio {
                     STUDIO_BTN_IDLE
                 })));
             }
-            for (m, t) in &self.ribbon_bar.uifx_toggles {
-                t.set_is_checked(Some(*m == cur_fx));
-            }
 
-            // Sync Nanite Virtualized Geometry view mode / culling toggles
+            // Sync Virtual Geometry view mode / culling toggles
             if let Ok(st) = self.state.try_borrow() {
                 let nv = st.nanite_config.vis_mode;
                 let n_freeze = st.nanite_config.freeze_culling_camera;
@@ -5210,16 +5163,13 @@ impl RayTracingStudio {
                 self.ribbon_bar
                     .nanite_hiz_toggle
                     .set_is_checked(Some(n_hiz));
-                self.ribbon_bar
-                    .nanite_orbit_toggle
-                    .set_is_checked(Some(n_orbit));
                 self.nanite_freeze_cb.set_is_checked(Some(n_freeze));
                 self.nanite_hiz_cb.set_is_checked(Some(n_hiz));
                 self.nanite_cone_cb.set_is_checked(Some(n_cone));
                 self.nanite_orbit_cb.set_is_checked(Some(n_orbit));
             }
 
-            // Sync Wavefront OBJ / MTL shading mode and overlay toggles
+            // Sync Mesh Viewer shading mode and overlay toggles
             if let Ok(st) = self.state.try_borrow() {
                 let om = st.obj_config.mode;
                 let o_curves = st.obj_config.show_curves_and_lines;
@@ -5244,9 +5194,6 @@ impl RayTracingStudio {
                 self.ribbon_bar
                     .obj_points_toggle
                     .set_is_checked(Some(o_points));
-                self.ribbon_bar
-                    .obj_orbit_toggle
-                    .set_is_checked(Some(o_orbit));
                 self.obj_curves_cb.set_is_checked(Some(o_curves));
                 self.obj_points_cb.set_is_checked(Some(o_points));
                 self.obj_floor_cb.set_is_checked(Some(o_floor));
@@ -5338,7 +5285,7 @@ impl RayTracingStudio {
             self.viewport_chrome.update_hud(
                 show_hud,
                 &format!("Nodes: {node_count}   Lights: {light_count}"),
-                "ProGPU wgpu 31 · Ready",
+                "Ray Tracer · Ready",
             );
         }
     }
@@ -5393,6 +5340,8 @@ impl RayTracingStudio {
         }
         #[cfg(target_os = "emscripten")]
         self.poll_browser_obj_import();
+
+        self.sync_attribute_editor_context();
 
         let is_uifx = self.dock.is_uifx_document_active();
         let is_nanite = self.dock.is_nanite_document_active();
@@ -5501,7 +5450,7 @@ impl RayTracingStudio {
                 }
                 self.tier_badge
                     .set_background(Some(brush(STUDIO_BADGE_PURPLE)));
-                self.tier_badge_text.set_text(Some("UI Ray Tracing"));
+                self.tier_badge_text.set_text(Some("Optical Shader"));
                 let fps = (1000.0 / report.render_ms.max(0.5)).min(999.0);
                 self.telemetry_text.set_text(Some(&format!(
                     "{}×{} · {:.0} FPS ({:.1} ms)",
@@ -5569,7 +5518,7 @@ impl RayTracingStudio {
                 )));
                 self.tier_badge
                     .set_background(Some(brush(STUDIO_LIVE_GREEN)));
-                self.tier_badge_text.set_text(Some("Nanite 100M+ GPU"));
+                self.tier_badge_text.set_text(Some("Virtual Geometry"));
                 self.telemetry_text.set_text(Some(&format!(
                     "{:.1}M vTris · {:.1}K drawn · {:.0} FPS ({:.2} ms) · {:.1} GTris/s",
                     vtris_m,
@@ -5644,7 +5593,7 @@ impl RayTracingStudio {
                     report.backend_label,
                 )));
                 self.tier_badge.set_background(Some(brush(STUDIO_ACCENT)));
-                self.tier_badge_text.set_text(Some("Wavefront OBJ wgpu"));
+                self.tier_badge_text.set_text(Some("Mesh PBR"));
                 self.telemetry_text.set_text(Some(&format!(
                     "{} tris · {} mtl · {} tex · {:.0} FPS ({:.2} ms)",
                     report.triangle_count,

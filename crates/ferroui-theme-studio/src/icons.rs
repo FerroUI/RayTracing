@@ -184,6 +184,9 @@ pub const ICON_LAYOUT_SINGLE: &str = "[color=#D0DCE6]M2.8,3.8 L21.2,3.8 L21.2,20
 /// Classic 3D Layout schematic (Outliner | Viewport | Channel Box).
 pub const ICON_LAYOUT_CLASSIC: &str = "[color=#D0DCE6]M2.8,3.8 L21.2,3.8 L21.2,20.2 L2.8,20.2 Z|[color=#8E9AA4]M4.0,5.0 L7.6,5.0 L7.6,19.0 L4.0,19.0 Z M16.4,5.0 L20.0,5.0 L20.0,19.0 L16.4,19.0 Z|[color=#5285A6]M8.4,5.0 L15.6,5.0 L15.6,19.0 L8.4,19.0 Z";
 
+/// Modeling Layout schematic (Left Toolkit | Main Viewport).
+pub const ICON_LAYOUT_MODELING: &str = "[color=#D0DCE6]M2.8,3.8 L21.2,3.8 L21.2,20.2 L2.8,20.2 Z|[color=#5A98C4]M4.0,5.0 L8.8,5.0 L8.8,19.0 L4.0,19.0 Z|[color=#4A7596]M9.6,5.0 L20.0,5.0 L20.0,19.0 L9.6,19.0 Z";
+
 /// Rendering / LookDev Layout schematic (Content Browser | Viewport | Render Settings).
 pub const ICON_LAYOUT_LOOKDEV: &str = "[color=#D0DCE6]M2.8,3.8 L21.2,3.8 L21.2,20.2 L2.8,20.2 Z|[color=#5285A6]M4.0,5.0 L14.8,5.0 L14.8,19.0 L4.0,19.0 Z|[color=#E6B84C]M15.6,5.0 L20.0,5.0 L20.0,19.0 L15.6,19.0 Z";
 

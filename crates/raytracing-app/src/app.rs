@@ -66,7 +66,7 @@ impl ApplicationImpl for App {
             .and_then(|l| l.as_classic_desktop_style_application_lifetime())
         {
             let window = Window::new();
-            window.set_title(Some("FerroUI 3D Studio — ProGPU Ray Tracing".into()));
+            window.set_title(Some("FerroUI 3D Studio".into()));
             window.set_width(1520.0);
             window.set_height(920.0);
             window.set_min_width(1024.0);

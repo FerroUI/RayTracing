@@ -228,19 +228,16 @@ impl StudioViewportChrome {
         let m_renderer = menu_bar_item("Renderer", fs);
         let mut mi_tiers = Vec::new();
         for (lbl, pref) in [
-            ("ProGPU Auto Best", RayTracingBackendPreference::Auto),
+            ("Auto (Best)", RayTracingBackendPreference::Auto),
             (
-                "Hardware RT Pipeline (wgpu 31)",
+                "Hardware RT Pipeline",
                 RayTracingBackendPreference::HardwarePipeline,
             ),
             (
-                "Hardware Ray Query (wgpu 31)",
+                "Hardware Ray Query",
                 RayTracingBackendPreference::HardwareRayQuery,
             ),
-            (
-                "GPU Compute SAH-BVH",
-                RayTracingBackendPreference::ComputeBvh,
-            ),
+            ("GPU Compute BVH", RayTracingBackendPreference::ComputeBvh),
             ("CPU Reference", RayTracingBackendPreference::CpuReference),
         ] {
             let mi = menu_radio_item(
@@ -260,7 +257,7 @@ impl StudioViewportChrome {
         add_menu_item(
             &m_panels,
             menu_leaf_item(
-                "Perspective 3D Viewport",
+                "Perspective (persp)",
                 None,
                 fs,
                 StudioRibbonCommand::FocusViewportDoc(DOCK_ID_VIEWPORT_3D.to_owned()),
@@ -270,7 +267,7 @@ impl StudioViewportChrome {
         add_menu_item(
             &m_panels,
             menu_leaf_item(
-                "Wavefront OBJ (wgpu PBR)",
+                "Mesh Viewer",
                 None,
                 fs,
                 StudioRibbonCommand::FocusViewportDoc(DOCK_ID_VIEWPORT_OBJ.to_owned()),
@@ -280,7 +277,7 @@ impl StudioViewportChrome {
         add_menu_item(
             &m_panels,
             menu_leaf_item(
-                "Nanite 100M+ Virtual Geometry",
+                "Virtual Geometry",
                 None,
                 fs,
                 StudioRibbonCommand::FocusViewportDoc(DOCK_ID_VIEWPORT_NANITE.to_owned()),
@@ -290,7 +287,7 @@ impl StudioViewportChrome {
         add_menu_item(
             &m_panels,
             menu_leaf_item(
-                "UI Optics Viewport",
+                "Optical Preview",
                 None,
                 fs,
                 StudioRibbonCommand::FocusViewportDoc(DOCK_ID_VIEWPORT_UIFX.to_owned()),
@@ -465,7 +462,7 @@ impl StudioViewportChrome {
         // Top-left Translucent Poly / RT Stats HUD
         let hud_line1 = mono_label("Tris: 0   Nodes: 0   Lights: 0", 10.0, STUDIO_TEXT_BRIGHT);
         let hud_line2 = mono_label(
-            "ProGPU wgpu 31 · Initializing...",
+            "Initializing renderer...",
             10.0,
             Color::from_rgb(0x88, 0xC4, 0xEC),
         );
