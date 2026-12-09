@@ -123,7 +123,7 @@ impl StudioTimelineBar {
 
         // Interactive editable current-frame input well (type frame number + Enter to jump)
         let frame_input = TextBox::new();
-        frame_input.set_text(Some("1.00"));
+        frame_input.set_text(Some("1"));
         frame_input.set_width(54.0);
         frame_input.set_height(22.0);
         frame_input.set_min_height(22.0);
@@ -415,8 +415,10 @@ impl StudioTimelineBar {
     pub fn set_frame(&self, frame: f64) {
         let f = frame.clamp(MIN_FRAME, MAX_FRAME);
         self.current_frame.set(f);
-        self.frame_input.set_text(Some(&format!("{f:.2}")));
-        self.playhead_lbl.set_text(Some(&format!("{:.0}", f)));
+        let text = format!("{:.0}", f.round());
+        self.frame_input.set_text(Some(&text));
+        self.frame_input.set_caret_index(text.len() as i32);
+        self.playhead_lbl.set_text(Some(&text));
         let w = self.ruler_width();
         if (w - self.last_width.get()).abs() > 2.0 {
             self.redraw_ruler(true);
