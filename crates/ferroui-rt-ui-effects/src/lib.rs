@@ -197,7 +197,8 @@ impl UiRtUniforms {
 struct NativeUiEffectGpu {
     device: progpu::wgpu::Device,
     queue: progpu::wgpu::Queue,
-    pipeline: progpu::wgpu::ComputePipeline,
+    pipeline_cards: progpu::wgpu::ComputePipeline,
+    pipeline_ferro: progpu::wgpu::ComputePipeline,
     bgl: progpu::wgpu::BindGroupLayout,
     uniform_buf: progpu::wgpu::Buffer,
     width: u32,
@@ -206,7 +207,6 @@ struct NativeUiEffectGpu {
     tex: Option<progpu::wgpu::Texture>,
     bg: Option<progpu::wgpu::BindGroup>,
     staging: Option<progpu::wgpu::Buffer>,
-    scratch: Vec<u8>,
     adapter_label: String,
 }
 
@@ -222,11 +222,17 @@ mod browser_ui_fx {
         #[wasm_bindgen(js_name = progpuRtUiEffectReady)]
         pub fn is_ready() -> bool;
 
+        #[wasm_bindgen(js_name = progpuRtUiEffectFailed)]
+        pub fn is_failed() -> bool;
+
+        #[wasm_bindgen(js_name = progpuRtUiEffectPending)]
+        pub fn is_pending() -> bool;
+
         #[wasm_bindgen(js_name = progpuRtUiEffectDispatch)]
         pub fn dispatch(uniforms: &[u8], width: u32, height: u32) -> bool;
 
-        #[wasm_bindgen(js_name = progpuRtUiEffectTakeFrame)]
-        pub fn take_frame() -> JsValue;
+        #[wasm_bindgen(js_name = progpuRtUiEffectTakeFrameInto)]
+        pub fn take_frame_into(dst: &mut [u8]) -> u32;
 
         #[wasm_bindgen(js_name = progpuRtUiEffectLastMs)]
         pub fn last_ms() -> f64;
@@ -295,11 +301,14 @@ impl UiRayTracingEffectsEngine {
         let key = Self::static_uniform_key(params);
         #[cfg(target_os = "emscripten")]
         {
-            if !browser_ui_fx::is_ready() {
-                return true;
-            }
-            if self.browser_in_flight || !self.browser_has_frame {
-                return true;
+            if !browser_ui_fx::is_failed() {
+                if !browser_ui_fx::is_ready() {
+                    return true;
+                }
+                if self.browser_in_flight || !self.browser_has_frame || browser_ui_fx::is_pending()
+                {
+                    return true;
+                }
             }
         }
         self.last_rendered_key != Some(key)
@@ -375,11 +384,19 @@ impl UiRayTracingEffectsEngine {
             bind_group_layouts: &[Some(&bgl)],
             immediate_size: 0,
         });
-        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("UI RT Effects Pipeline"),
+        let pipeline_cards = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("UI RT Effects Cards Pipeline"),
             layout: Some(&pl),
             module: &module,
             entry_point: Some("cs_ui_ray_trace_effects"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            cache: None,
+        });
+        let pipeline_ferro = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("UI RT Effects Ferrofluid Pipeline"),
+            layout: Some(&pl),
+            module: &module,
+            entry_point: Some("cs_ferrofluid_glass_tablet"),
             compilation_options: wgpu::PipelineCompilationOptions::default(),
             cache: None,
         });
@@ -393,7 +410,8 @@ impl UiRayTracingEffectsEngine {
         Some(NativeUiEffectGpu {
             device,
             queue,
-            pipeline,
+            pipeline_cards,
+            pipeline_ferro,
             bgl,
             uniform_buf,
             width: 0,
@@ -402,16 +420,26 @@ impl UiRayTracingEffectsEngine {
             tex: None,
             bg: None,
             staging: None,
-            scratch: Vec::new(),
             adapter_label,
         })
     }
 
-    /// Render one real-time frame of the ray-traced UI effects showcase.
+    /// Render one real-time frame into a newly allocated buffer (convenience wrapper over [`Self::render_into`]).
     pub fn render(
         &mut self,
         params: &UiEffectParams,
     ) -> Result<(Vec<u8>, UiEffectTelemetry), String> {
+        let mut rgba = Vec::new();
+        let telemetry = self.render_into(params, &mut rgba)?;
+        Ok((rgba, telemetry))
+    }
+
+    /// Zero-allocation render path writing packed `RGBA8` pixels directly into `out`.
+    pub fn render_into(
+        &mut self,
+        params: &UiEffectParams,
+        out: &mut Vec<u8>,
+    ) -> Result<UiEffectTelemetry, String> {
         let w = params.width.clamp(128, 1280);
         let h = params.height.clamp(80, 960);
         let key = Self::static_uniform_key(params);
@@ -419,9 +447,14 @@ impl UiRayTracingEffectsEngine {
         #[cfg(not(target_os = "emscripten"))]
         {
             let res = if let Some(gpu) = self.gpu.as_mut() {
-                Self::render_native_gpu(gpu, params, w, h)
+                Self::render_native_gpu_into(gpu, params, w, h, out)
             } else {
-                Ok(render_cpu_ui_effects(params, w.min(320), h.min(200)))
+                Ok(render_cpu_ui_effects_into(
+                    params,
+                    w.min(320),
+                    h.min(200),
+                    out,
+                ))
             };
             if res.is_ok() {
                 self.last_rendered_key = Some(key);
@@ -435,26 +468,20 @@ impl UiRayTracingEffectsEngine {
                 && !params.animate_light;
             if browser_ui_fx::is_ready() {
                 let uniforms = UiRtUniforms::from_params(params, w, h);
-                let taken = browser_ui_fx::take_frame();
+                let byte_len = (w as usize) * (h as usize) * 4;
+                out.resize(byte_len, 0);
+                let copied = browser_ui_fx::take_frame_into(out) as usize;
                 let mut completed = None;
-                if !taken.is_null() && !taken.is_undefined() {
-                    let arr = js_sys::Uint8Array::new(&taken);
-                    let mut pixels = vec![0u8; arr.length() as usize];
-                    arr.copy_to(&mut pixels);
-                    if pixels.len() == (w as usize) * (h as usize) * 4 {
-                        self.browser_has_frame = true;
-                        self.browser_in_flight = false;
-                        self.last_rendered_key = self.last_dispatched_key;
-                        completed = Some((
-                            pixels,
-                            UiEffectTelemetry {
-                                width: w,
-                                height: h,
-                                render_ms: browser_ui_fx::last_ms(),
-                                backend_label: "Browser WebGPU UI Ray Tracing".to_owned(),
-                            },
-                        ));
-                    }
+                if copied == byte_len {
+                    self.browser_has_frame = true;
+                    self.browser_in_flight = false;
+                    self.last_rendered_key = self.last_dispatched_key;
+                    completed = Some(UiEffectTelemetry {
+                        width: w,
+                        height: h,
+                        render_ms: browser_ui_fx::last_ms(),
+                        backend_label: "Browser WebGPU UI Ray Tracing".to_owned(),
+                    });
                 }
                 let should_dispatch = if is_static_hero {
                     self.last_dispatched_key != Some(key)
@@ -465,24 +492,30 @@ impl UiRayTracingEffectsEngine {
                     self.last_dispatched_key = Some(key);
                     self.browser_in_flight = true;
                 }
-                if let Some(frame) = completed {
-                    return Ok(frame);
+                if let Some(telemetry) = completed {
+                    return Ok(telemetry);
                 }
                 if self.browser_has_frame || self.browser_in_flight {
                     return Err("ui_fx_pending".to_owned());
                 }
             }
-            Ok(render_cpu_ui_effects(params, w.min(240), h.min(180)))
+            Ok(render_cpu_ui_effects_into(
+                params,
+                w.min(240),
+                h.min(180),
+                out,
+            ))
         }
     }
 
     #[cfg(not(target_os = "emscripten"))]
-    fn render_native_gpu(
+    fn render_native_gpu_into(
         gpu: &mut NativeUiEffectGpu,
         params: &UiEffectParams,
         w: u32,
         h: u32,
-    ) -> Result<(Vec<u8>, UiEffectTelemetry), String> {
+        out: &mut Vec<u8>,
+    ) -> Result<UiEffectTelemetry, String> {
         use progpu::wgpu;
 
         let start = Instant::now();
@@ -531,7 +564,6 @@ impl UiRayTracingEffectsEngine {
             gpu.tex = Some(tex);
             gpu.bg = Some(bg);
             gpu.staging = Some(staging);
-            gpu.scratch = vec![0u8; (w as usize) * (h as usize) * 4];
         }
 
         let uniforms = UiRtUniforms::from_params(params, w, h);
@@ -548,7 +580,12 @@ impl UiRayTracingEffectsEngine {
                 label: Some("UI RT Effects Pass"),
                 timestamp_writes: None,
             });
-            pass.set_pipeline(&gpu.pipeline);
+            let pipe = if params.mode == UiRayTracingEffectMode::FerrofluidGlassTablet {
+                &gpu.pipeline_ferro
+            } else {
+                &gpu.pipeline_cards
+            };
+            pass.set_pipeline(pipe);
             pass.set_bind_group(0, gpu.bg.as_ref().expect("bg"), &[]);
             pass.dispatch_workgroups(w.div_ceil(8), h.div_ceil(8), 1);
         }
@@ -591,27 +628,34 @@ impl UiRayTracingEffectsEngine {
                 .map_err(|e| format!("ui rt mapped range failed: {e:?}"))?;
             let row_bytes = (w * 4) as usize;
             let stride = gpu.padded_row as usize;
-            for y in 0..h as usize {
-                gpu.scratch[y * row_bytes..(y + 1) * row_bytes]
-                    .copy_from_slice(&data[y * stride..y * stride + row_bytes]);
+            out.resize(row_bytes * (h as usize), 0);
+            if stride == row_bytes {
+                out.copy_from_slice(&data[..row_bytes * (h as usize)]);
+            } else {
+                for y in 0..h as usize {
+                    out[y * row_bytes..(y + 1) * row_bytes]
+                        .copy_from_slice(&data[y * stride..y * stride + row_bytes]);
+                }
             }
         }
         staging.unmap();
 
-        Ok((
-            gpu.scratch.clone(),
-            UiEffectTelemetry {
-                width: w,
-                height: h,
-                render_ms: start.elapsed().as_secs_f64() * 1000.0,
-                backend_label: gpu.adapter_label.clone(),
-            },
-        ))
+        Ok(UiEffectTelemetry {
+            width: w,
+            height: h,
+            render_ms: start.elapsed().as_secs_f64() * 1000.0,
+            backend_label: gpu.adapter_label.clone(),
+        })
     }
 }
 
 /// Fast pure-Rust CPU fallback mirroring `shader.wgsl` so UI RT effects work everywhere.
-fn render_cpu_ui_effects(params: &UiEffectParams, w: u32, h: u32) -> (Vec<u8>, UiEffectTelemetry) {
+fn render_cpu_ui_effects_into(
+    params: &UiEffectParams,
+    w: u32,
+    h: u32,
+    rgba: &mut Vec<u8>,
+) -> UiEffectTelemetry {
     let start = Instant::now();
     let u = UiRtUniforms::from_params(params, w, h);
     let aspect = u.scene_params[3];
@@ -623,7 +667,7 @@ fn render_cpu_ui_effects(params: &UiEffectParams, w: u32, h: u32) -> (Vec<u8>, U
     let mode = params.mode;
     let time = params.time;
 
-    let mut rgba = vec![0u8; (w as usize) * (h as usize) * 4];
+    rgba.resize((w as usize) * (h as usize) * 4, 0);
     for y in 0..h {
         let uv_y = (y as f32 + 0.5) / h as f32;
         let py = 0.5 - uv_y;
@@ -691,15 +735,12 @@ fn render_cpu_ui_effects(params: &UiEffectParams, w: u32, h: u32) -> (Vec<u8>, U
             rgba[idx + 3] = 255;
         }
     }
-    (
-        rgba,
-        UiEffectTelemetry {
-            width: w,
-            height: h,
-            render_ms: start.elapsed().as_secs_f64() * 1000.0,
-            backend_label: "CPU UI Ray Tracing Fallback".to_owned(),
-        },
-    )
+    UiEffectTelemetry {
+        width: w,
+        height: h,
+        render_ms: start.elapsed().as_secs_f64() * 1000.0,
+        backend_label: "CPU UI Ray Tracing Fallback".to_owned(),
+    }
 }
 
 #[cfg(test)]

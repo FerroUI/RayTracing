@@ -426,7 +426,8 @@ impl StudioDockWorkspace {
                 Some(target.clone()),
             );
         }
-        self.document_dock.set_active_dockable(Some(target));
+        self.document_dock.set_active_dockable(Some(target.clone()));
+        self.factory.set_active_dockable(Some(target));
     }
 
     pub fn is_uifx_document_active(&self) -> bool {

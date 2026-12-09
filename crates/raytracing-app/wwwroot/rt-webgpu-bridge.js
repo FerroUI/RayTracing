@@ -1,8 +1,11 @@
-// High-performance Browser WebGPU Compute bridge for FerroUI 3D Studio:
-// 1. Executes ProGPU's exact canonical `RayTracingComputeBvh.wgsl` with double-buffered
-//    ping-pong staging readback, cached GPUBindGroup, and incremental material/light updates.
-// 2. Executes `ferroui-rt-ui-effects`'s real-time ray-traced UI effects compute shader on the
-//    same WebGPU device at 60 FPS (chromatic glass lens, 3D cursor soft shadows, brushed chrome, GI).
+// High-performance Browser WebGPU Compute & Render bridge for FerroUI 3D Studio:
+// 1. Async parallel pipeline compilation (`createComputePipelineAsync` / `createRenderPipelineAsync`)
+//    for zero main-thread startup stalls across all 4 engines.
+// 2. 2-slot LRU resolution target cache for Core 3D RT IPR resizing (zero GPU realloc on orbit!).
+// 3. Race-free 3-buffer persistent ping-pong readback ring + `TakeFrameInto(dst)` direct WASM
+//    memory copies (zero per-frame `Uint8Array` / `JsValue` / `Vec<u8>` allocations!).
+// 4. Dedicated `cs_ferrofluid_glass_tablet` pipeline dispatch for Ferrofluid Glass Bento and
+//    Opaque-before-Floor Reverse-Z Early-Z draw ordering for 4× MSAA Wavefront OBJ PBR.
 
 export function installRayTracingWebGpuBridge() {
     const state = {
@@ -12,10 +15,9 @@ export function installRayTracingWebGpuBridge() {
         device: null,
         queue: null,
 
-        // 3D Path Tracer Compute BVH resources
+        // 3D Path Tracer Compute BVH resources + 2-slot resolution cache (full-res & IPR)
         pipeline: null,
         bgl: null,
-        bindGroup: null,
         uniformBuf: null,
         bvhBuf: null,
         triBuf: null,
@@ -23,25 +25,19 @@ export function installRayTracingWebGpuBridge() {
         matCap: 0,
         lightBuf: null,
         lightCap: 0,
-        accumBuf: null,
-        outputTex: null,
-        outputView: null,
-        width: 0,
-        height: 0,
-        paddedRow: 0,
-        stagingSlots: [
-            { buf: null, busy: false },
-            { buf: null, busy: false },
-        ],
-        nextSlot: 0,
-        latestFrame: null,
+        sceneGen: 0,
+        targetCache: [],
+        activeTarget: null,
         latestMs: 0,
         pendingScene: null,
 
-        // Real-Time UI Ray-Traced Effects resources
+        // Real-Time UI Ray-Traced Effects resources (split cards + ferrofluid pipelines)
         uiShaderSource: null,
         uiReady: false,
+        uiFailed: false,
+        uiInitializing: false,
         uiPipeline: null,
+        uiFerroPipeline: null,
         uiBgl: null,
         uiBg: null,
         uiUniformBuf: null,
@@ -51,17 +47,20 @@ export function installRayTracingWebGpuBridge() {
         uiH: 0,
         uiPaddedRow: 0,
         uiSlots: [
-            { buf: null, busy: false },
-            { buf: null, busy: false },
+            { buf: null, out: null, busy: false },
+            { buf: null, out: null, busy: false },
         ],
         uiNextSlot: 0,
         uiLatestFrame: null,
+        uiSpareOut: null,
         uiLatestMs: 0,
 
         // Nanite Virtualized Micropolygon Geometry resources (10-pass indirect compute!)
         nanite: {
             shaders: null,
             ready: false,
+            failed: false,
+            initializing: false,
             bglCull: null,
             bglRaster: null,
             bglHiz: null,
@@ -103,12 +102,14 @@ export function installRayTracingWebGpuBridge() {
             bgHiz: null,
             bgShade: null,
             slots: [
-                { rgba: null, cnt: null, busy: false },
-                { rgba: null, cnt: null, busy: false },
+                { rgba: null, cnt: null, out: null, cntOut: new Uint8Array(64), busy: false },
+                { rgba: null, cnt: null, out: null, cntOut: new Uint8Array(64), busy: false },
             ],
             nextSlot: 0,
             latestFrame: null,
+            spareOut: null,
             latestCounters: null,
+            spareCntOut: new Uint8Array(64),
             latestMs: 0,
             pendingScene: null,
         },
@@ -118,6 +119,7 @@ export function installRayTracingWebGpuBridge() {
             shaderSource: null,
             ready: false,
             failed: false,
+            initializing: false,
             sceneGen: 0,
             bglFrame: null,
             bglMat: null,
@@ -153,11 +155,12 @@ export function installRayTracingWebGpuBridge() {
             depthTex: null,
             depthView: null,
             slots: [
-                { buf: null, busy: false },
-                { buf: null, busy: false },
+                { buf: null, out: null, busy: false },
+                { buf: null, out: null, busy: false },
             ],
             nextSlot: 0,
             latestFrame: null,
+            spareOut: null,
             latestMs: 0,
         },
     };
@@ -172,12 +175,38 @@ export function installRayTracingWebGpuBridge() {
         return { buf, cap: padded };
     }
 
-    function rebuildBindGroup() {
-        if (!state.ready || !state.bvhBuf || !state.outputView) {
-            state.bindGroup = null;
+    function copyMappedRows(mapped, out, width, height, paddedRow) {
+        const rowBytes = width * 4;
+        if (paddedRow === rowBytes) {
+            out.set(mapped.subarray(0, out.length));
+        } else {
+            for (let y = 0; y < height; y++) {
+                out.set(mapped.subarray(y * paddedRow, y * paddedRow + rowBytes), y * rowBytes);
+            }
+        }
+    }
+
+    function destroyCoreTarget(t) {
+        t.outputTex?.destroy();
+        t.accumBuf?.destroy();
+        for (const slot of t.stagingSlots) {
+            if (slot.buf && !slot.busy) slot.buf.destroy();
+            slot.buf = null;
+            slot.out = null;
+            slot.busy = false;
+        }
+        t.latestFrame = null;
+        t.spareOut = null;
+        t.bindGroup = null;
+    }
+
+    function ensureTargetBindGroup(t) {
+        if (!state.ready || !state.bvhBuf || !t || !t.outputView) {
+            if (t) t.bindGroup = null;
             return;
         }
-        state.bindGroup = state.device.createBindGroup({
+        if (t.bindGroup && t.sceneGen === state.sceneGen) return;
+        t.bindGroup = state.device.createBindGroup({
             layout: state.bgl,
             entries: [
                 { binding: 0, resource: { buffer: state.uniformBuf } },
@@ -185,10 +214,11 @@ export function installRayTracingWebGpuBridge() {
                 { binding: 2, resource: { buffer: state.triBuf } },
                 { binding: 3, resource: { buffer: state.matBuf } },
                 { binding: 4, resource: { buffer: state.lightBuf } },
-                { binding: 5, resource: { buffer: state.accumBuf } },
-                { binding: 6, resource: state.outputView },
+                { binding: 5, resource: { buffer: t.accumBuf } },
+                { binding: 6, resource: t.outputView },
             ],
         });
+        t.sceneGen = state.sceneGen;
     }
 
     function uploadSceneBuffers(bvh, tris, mats, lights) {
@@ -204,49 +234,102 @@ export function installRayTracingWebGpuBridge() {
         const l = createStorageBuffer(lights);
         state.lightBuf = l.buf;
         state.lightCap = l.cap;
-        state.latestFrame = null;
-        rebuildBindGroup();
+        state.sceneGen++;
+        for (const t of state.targetCache) {
+            if (t.latestFrame) {
+                t.spareOut = t.latestFrame;
+                t.latestFrame = null;
+            }
+            t.bindGroup = null;
+        }
+        if (state.activeTarget) ensureTargetBindGroup(state.activeTarget);
     }
 
     function ensureTarget(width, height) {
-        if (state.width === width && state.height === height && state.outputTex) return;
-        state.outputTex?.destroy();
-        state.accumBuf?.destroy();
-        for (const slot of state.stagingSlots) {
-            if (slot.buf && !slot.busy) slot.buf.destroy();
-            slot.buf = null;
-            slot.busy = false;
+        const key = `${width}x${height}`;
+        const existingIdx = state.targetCache.findIndex((t) => t.key === key);
+        if (existingIdx >= 0) {
+            const t = state.targetCache[existingIdx];
+            if (existingIdx > 0) {
+                state.targetCache.splice(existingIdx, 1);
+                state.targetCache.unshift(t);
+            }
+            if (state.activeTarget !== t) {
+                if (state.activeTarget && state.activeTarget.latestFrame) {
+                    state.activeTarget.spareOut = state.activeTarget.latestFrame;
+                    state.activeTarget.latestFrame = null;
+                }
+                if (t.latestFrame) {
+                    t.spareOut = t.latestFrame;
+                    t.latestFrame = null;
+                }
+                t.useGen++;
+                state.activeTarget = t;
+            }
+            ensureTargetBindGroup(t);
+            return t;
         }
-        state.width = width;
-        state.height = height;
-        state.paddedRow = Math.ceil((width * 4) / 256) * 256;
-        state.outputTex = state.device.createTexture({
+
+        // Keep at most 2 cached targets (full-res + IPR) so orbit start/stop is a zero-alloc O(1) hit!
+        while (state.targetCache.length >= 2) {
+            const evicted = state.targetCache.pop();
+            if (evicted) destroyCoreTarget(evicted);
+        }
+
+        const paddedRow = Math.ceil((width * 4) / 256) * 256;
+        const byteLen = width * height * 4;
+        const outputTex = state.device.createTexture({
             size: [width, height, 1],
             format: "rgba8unorm",
             usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC,
         });
-        state.outputView = state.outputTex.createView();
-        state.accumBuf = state.device.createBuffer({
+        const outputView = outputTex.createView();
+        const accumBuf = state.device.createBuffer({
             size: Math.max(16, width * height * 16),
             usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
         });
-        for (const slot of state.stagingSlots) {
-            slot.buf = state.device.createBuffer({
-                size: state.paddedRow * height,
+        const stagingSlots = [0, 1].map(() => ({
+            buf: state.device.createBuffer({
+                size: paddedRow * height,
                 usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
-            });
-        }
-        rebuildBindGroup();
+            }),
+            out: new Uint8Array(byteLen),
+            busy: false,
+        }));
+        const t = {
+            key,
+            width,
+            height,
+            paddedRow,
+            outputTex,
+            outputView,
+            accumBuf,
+            stagingSlots,
+            nextSlot: 0,
+            latestFrame: null,
+            spareOut: new Uint8Array(byteLen),
+            bindGroup: null,
+            sceneGen: -1,
+            useGen: 0,
+        };
+        state.targetCache.unshift(t);
+        state.activeTarget = t;
+        ensureTargetBindGroup(t);
+        return t;
     }
 
-    function initUiEffectPipeline() {
-        if (!state.ready || state.uiReady || !state.uiShaderSource) return;
+    async function initUiEffectPipeline() {
+        if (!state.ready || state.uiReady || state.uiFailed || state.uiInitializing || !state.uiShaderSource) {
+            return;
+        }
+        state.uiInitializing = true;
         try {
-            state.uiUniformBuf = state.device.createBuffer({
+            const dev = state.device;
+            state.uiUniformBuf = dev.createBuffer({
                 size: 64,
                 usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
             });
-            state.uiBgl = state.device.createBindGroupLayout({
+            state.uiBgl = dev.createBindGroupLayout({
                 entries: [
                     { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: "uniform" } },
                     {
@@ -260,15 +343,26 @@ export function installRayTracingWebGpuBridge() {
                     },
                 ],
             });
-            const module = state.device.createShaderModule({ code: state.uiShaderSource });
-            const layout = state.device.createPipelineLayout({ bindGroupLayouts: [state.uiBgl] });
-            state.uiPipeline = state.device.createComputePipeline({
-                layout,
-                compute: { module, entryPoint: "cs_ui_ray_trace_effects" },
-            });
+            const module = dev.createShaderModule({ code: state.uiShaderSource });
+            const layout = dev.createPipelineLayout({ bindGroupLayouts: [state.uiBgl] });
+            const [pipeCards, pipeFerro] = await Promise.all([
+                dev.createComputePipelineAsync({
+                    layout,
+                    compute: { module, entryPoint: "cs_ui_ray_trace_effects" },
+                }),
+                dev.createComputePipelineAsync({
+                    layout,
+                    compute: { module, entryPoint: "cs_ferrofluid_glass_tablet" },
+                }),
+            ]);
+            state.uiPipeline = pipeCards;
+            state.uiFerroPipeline = pipeFerro;
             state.uiReady = true;
         } catch (err) {
+            state.uiFailed = true;
             console.warn("ProGPU Browser UI RT Effects pipeline unavailable:", err);
+        } finally {
+            state.uiInitializing = false;
         }
     }
 
@@ -279,11 +373,13 @@ export function installRayTracingWebGpuBridge() {
         for (const slot of state.uiSlots) {
             if (slot.buf && !slot.busy) slot.buf.destroy();
             slot.buf = null;
+            slot.out = null;
             slot.busy = false;
         }
         state.uiW = width;
         state.uiH = height;
         state.uiPaddedRow = Math.ceil((width * 4) / 256) * 256;
+        const byteLen = width * height * 4;
         state.uiTex = state.device.createTexture({
             size: [width, height, 1],
             format: "rgba8unorm",
@@ -302,7 +398,9 @@ export function installRayTracingWebGpuBridge() {
                 size: state.uiPaddedRow * height,
                 usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
             });
+            slot.out = new Uint8Array(byteLen);
         }
+        state.uiSpareOut = new Uint8Array(byteLen);
     }
 
     async function ensureDevice(shaderSource) {
@@ -360,7 +458,7 @@ export function installRayTracingWebGpuBridge() {
             });
             const module = device.createShaderModule({ code: shaderSource });
             const layout = device.createPipelineLayout({ bindGroupLayouts: [state.bgl] });
-            state.pipeline = device.createComputePipeline({
+            state.pipeline = await device.createComputePipelineAsync({
                 layout,
                 compute: { module, entryPoint: "cs_ray_trace_bvh" },
             });
@@ -370,9 +468,10 @@ export function installRayTracingWebGpuBridge() {
                 state.pendingScene = null;
                 uploadSceneBuffers(s.bvh, s.tris, s.mats, s.lights);
             }
-            initUiEffectPipeline();
-            initNanitePipeline();
-            initObjGpuPipeline();
+            // Compile secondary engine pipelines asynchronously in parallel without blocking 3D RT!
+            void initUiEffectPipeline();
+            void initNanitePipeline();
+            void initObjGpuPipeline();
         } catch (err) {
             console.warn("ProGPU Browser WebGPU RT fallback to CPU:", err);
             state.failed = true;
@@ -392,74 +491,76 @@ export function installRayTracingWebGpuBridge() {
     };
 
     globalThis.progpuRtBrowserUploadScene = (bvh, tris, mats, lights) => {
-        const copy = {
-            bvh: new Uint8Array(bvh),
-            tris: new Uint8Array(tris),
-            mats: new Uint8Array(mats),
-            lights: new Uint8Array(lights),
-        };
         if (!state.ready) {
-            state.pendingScene = copy;
+            state.pendingScene = {
+                bvh: new Uint8Array(bvh),
+                tris: new Uint8Array(tris),
+                mats: new Uint8Array(mats),
+                lights: new Uint8Array(lights),
+            };
             return false;
         }
-        uploadSceneBuffers(copy.bvh, copy.tris, copy.mats, copy.lights);
+        uploadSceneBuffers(bvh, tris, mats, lights);
         return true;
     };
 
     globalThis.progpuRtBrowserUpdateMaterialsLights = (mats, lights) => {
         if (!state.ready || !state.matBuf || !state.lightBuf) return false;
-        const mBytes = new Uint8Array(mats);
-        const lBytes = new Uint8Array(lights);
         let rebound = false;
-        if (mBytes.byteLength <= state.matCap) {
-            state.queue.writeBuffer(state.matBuf, 0, mBytes);
+        if (mats.byteLength <= state.matCap) {
+            state.queue.writeBuffer(state.matBuf, 0, mats);
         } else {
             state.matBuf.destroy();
-            const m = createStorageBuffer(mBytes);
+            const m = createStorageBuffer(mats);
             state.matBuf = m.buf;
             state.matCap = m.cap;
             rebound = true;
         }
-        if (lBytes.byteLength <= state.lightCap) {
-            state.queue.writeBuffer(state.lightBuf, 0, lBytes);
+        if (lights.byteLength <= state.lightCap) {
+            state.queue.writeBuffer(state.lightBuf, 0, lights);
         } else {
             state.lightBuf.destroy();
-            const l = createStorageBuffer(lBytes);
+            const l = createStorageBuffer(lights);
             state.lightBuf = l.buf;
             state.lightCap = l.cap;
             rebound = true;
         }
-        if (rebound) rebuildBindGroup();
+        if (rebound) {
+            state.sceneGen++;
+            if (state.activeTarget) ensureTargetBindGroup(state.activeTarget);
+        }
         return true;
     };
 
     globalThis.progpuRtBrowserDispatch = (uniformBytes, width, height) => {
         if (!state.ready || !state.bvhBuf) return false;
-        ensureTarget(width, height);
-        if (!state.bindGroup) return false;
+        const target = ensureTarget(width, height);
+        if (!target.bindGroup) return false;
 
-        // Pick an idle staging buffer from the double-buffered ping-pong ring
-        let slotIdx = state.nextSlot;
-        if (state.stagingSlots[slotIdx].busy) {
+        // Pick an idle staging buffer from the target's double-buffered ping-pong ring
+        let slotIdx = target.nextSlot;
+        if (target.stagingSlots[slotIdx].busy) {
             slotIdx = 1 - slotIdx;
-            if (state.stagingSlots[slotIdx].busy) return false;
+            if (target.stagingSlots[slotIdx].busy) return false;
         }
-        const slot = state.stagingSlots[slotIdx];
-        state.nextSlot = 1 - slotIdx;
+        const slot = target.stagingSlots[slotIdx];
+        target.nextSlot = 1 - slotIdx;
 
         const t0 = performance.now();
         state.queue.writeBuffer(state.uniformBuf, 0, uniformBytes);
         const encoder = state.device.createCommandEncoder();
         const pass = encoder.beginComputePass();
         pass.setPipeline(state.pipeline);
-        pass.setBindGroup(0, state.bindGroup);
+        pass.setBindGroup(0, target.bindGroup);
         pass.dispatchWorkgroups(Math.ceil(width / 8), Math.ceil(height / 8), 1);
         pass.end();
 
         const staging = slot.buf;
-        const paddedRow = state.paddedRow;
+        const paddedRow = target.paddedRow;
+        const dispatchSceneGen = state.sceneGen;
+        const dispatchUseGen = target.useGen;
         encoder.copyTextureToBuffer(
-            { texture: state.outputTex },
+            { texture: target.outputTex },
             { buffer: staging, bytesPerRow: paddedRow, rowsPerImage: height },
             [width, height, 1]
         );
@@ -471,19 +572,22 @@ export function installRayTracingWebGpuBridge() {
                 staging.destroy();
                 return;
             }
-            const mapped = new Uint8Array(staging.getMappedRange());
-            const out = new Uint8Array(width * height * 4);
-            const rowBytes = width * 4;
-            if (paddedRow === rowBytes) {
-                out.set(mapped.subarray(0, out.length));
-            } else {
-                for (let y = 0; y < height; y++) {
-                    out.set(mapped.subarray(y * paddedRow, y * paddedRow + rowBytes), y * rowBytes);
+            if (state.sceneGen === dispatchSceneGen && target.useGen === dispatchUseGen) {
+                const mapped = new Uint8Array(staging.getMappedRange());
+                copyMappedRows(mapped, slot.out, width, height, paddedRow);
+                staging.unmap();
+                const prev = target.latestFrame;
+                target.latestFrame = slot.out;
+                if (prev) {
+                    slot.out = prev;
+                } else {
+                    slot.out = target.spareOut;
+                    target.spareOut = null;
                 }
+                state.latestMs = performance.now() - t0;
+            } else {
+                staging.unmap();
             }
-            staging.unmap();
-            state.latestFrame = out;
-            state.latestMs = performance.now() - t0;
             slot.busy = false;
         }).catch(() => {
             slot.busy = false;
@@ -491,11 +595,25 @@ export function installRayTracingWebGpuBridge() {
         return true;
     };
 
+    globalThis.progpuRtBrowserTakeFrameInto = (dst) => {
+        const t = state.activeTarget;
+        if (!t || !t.latestFrame) return 0;
+        const frame = t.latestFrame;
+        if (dst.byteLength !== frame.byteLength) return 0;
+        dst.set(frame);
+        t.spareOut = frame;
+        t.latestFrame = null;
+        return frame.byteLength;
+    };
+
     globalThis.progpuRtBrowserTakeFrame = () => {
-        if (!state.latestFrame) return null;
-        const frame = state.latestFrame;
-        state.latestFrame = null;
-        return frame;
+        const t = state.activeTarget;
+        if (!t || !t.latestFrame) return null;
+        const frame = t.latestFrame;
+        const copy = new Uint8Array(frame);
+        t.spareOut = frame;
+        t.latestFrame = null;
+        return copy;
     };
 
     globalThis.progpuRtBrowserLastMs = () => state.latestMs;
@@ -503,10 +621,13 @@ export function installRayTracingWebGpuBridge() {
     // --- Real-Time UI Ray-Traced Effects Bridge API ---
     globalThis.progpuRtUiEffectInit = (shaderSource) => {
         state.uiShaderSource = shaderSource;
-        initUiEffectPipeline();
+        void initUiEffectPipeline();
     };
 
     globalThis.progpuRtUiEffectReady = () => state.uiReady;
+    globalThis.progpuRtUiEffectFailed = () => state.failed || state.uiFailed;
+    globalThis.progpuRtUiEffectPending = () =>
+        state.uiSlots[0].busy || state.uiSlots[1].busy || state.uiLatestFrame !== null;
 
     globalThis.progpuRtUiEffectDispatch = (uniformBytes, width, height) => {
         if (!state.uiReady) return false;
@@ -519,11 +640,15 @@ export function installRayTracingWebGpuBridge() {
         const slot = state.uiSlots[slotIdx];
         state.uiNextSlot = 1 - slotIdx;
 
+        // Select dedicated compute entry point (mode 4 = Ferrofluid Glass Bento, modes 0..3 = UI Cards)
+        const modeView = new DataView(uniformBytes.buffer, uniformBytes.byteOffset, 16);
+        const isFerro = modeView.getFloat32(12, true) > 3.5;
+
         const t0 = performance.now();
         state.queue.writeBuffer(state.uiUniformBuf, 0, uniformBytes);
         const encoder = state.device.createCommandEncoder();
         const pass = encoder.beginComputePass();
-        pass.setPipeline(state.uiPipeline);
+        pass.setPipeline(isFerro ? state.uiFerroPipeline : state.uiPipeline);
         pass.setBindGroup(0, state.uiBg);
         pass.dispatchWorkgroups(Math.ceil(width / 8), Math.ceil(height / 8), 1);
         pass.end();
@@ -544,17 +669,16 @@ export function installRayTracingWebGpuBridge() {
                 return;
             }
             const mapped = new Uint8Array(staging.getMappedRange());
-            const out = new Uint8Array(width * height * 4);
-            const rowBytes = width * 4;
-            if (paddedRow === rowBytes) {
-                out.set(mapped.subarray(0, out.length));
-            } else {
-                for (let y = 0; y < height; y++) {
-                    out.set(mapped.subarray(y * paddedRow, y * paddedRow + rowBytes), y * rowBytes);
-                }
-            }
+            copyMappedRows(mapped, slot.out, width, height, paddedRow);
             staging.unmap();
-            state.uiLatestFrame = out;
+            const prev = state.uiLatestFrame;
+            state.uiLatestFrame = slot.out;
+            if (prev) {
+                slot.out = prev;
+            } else {
+                slot.out = state.uiSpareOut;
+                state.uiSpareOut = null;
+            }
             state.uiLatestMs = performance.now() - t0;
             slot.busy = false;
         }).catch(() => {
@@ -563,11 +687,22 @@ export function installRayTracingWebGpuBridge() {
         return true;
     };
 
-    globalThis.progpuRtUiEffectTakeFrame = () => {
-        if (!state.uiLatestFrame) return null;
-        const f = state.uiLatestFrame;
+    globalThis.progpuRtUiEffectTakeFrameInto = (dst) => {
+        const frame = state.uiLatestFrame;
+        if (!frame || dst.byteLength !== frame.byteLength) return 0;
+        dst.set(frame);
+        state.uiSpareOut = frame;
         state.uiLatestFrame = null;
-        return f;
+        return frame.byteLength;
+    };
+
+    globalThis.progpuRtUiEffectTakeFrame = () => {
+        const frame = state.uiLatestFrame;
+        if (!frame) return null;
+        const copy = new Uint8Array(frame);
+        state.uiSpareOut = frame;
+        state.uiLatestFrame = null;
+        return copy;
     };
 
     globalThis.progpuRtUiEffectLastMs = () => state.uiLatestMs;
@@ -649,8 +784,14 @@ export function installRayTracingWebGpuBridge() {
         n.verticesBuf = createStorageBuffer(vertBytes).buf;
         n.indicesBuf = createStorageBuffer(idxBytes).buf;
         n.instanceCount = instCount >>> 0;
-        n.latestFrame = null;
-        n.latestCounters = null;
+        if (n.latestFrame) {
+            n.spareOut = n.latestFrame;
+            n.latestFrame = null;
+        }
+        if (n.latestCounters) {
+            n.spareCntOut = n.latestCounters;
+            n.latestCounters = null;
+        }
         rebuildNaniteBindGroups();
     }
 
@@ -663,11 +804,17 @@ export function installRayTracingWebGpuBridge() {
         n.overdrawBuf?.destroy();
         n.hizBuf?.destroy();
         n.outputTex?.destroy();
+        n.latestFrame = null;
+        if (n.latestCounters) {
+            n.spareCntOut = n.latestCounters;
+            n.latestCounters = null;
+        }
         for (const slot of n.slots) {
             if (slot.rgba && !slot.busy) slot.rgba.destroy();
             if (slot.cnt && !slot.busy) slot.cnt.destroy();
             slot.rgba = null;
             slot.cnt = null;
+            slot.out = null;
             slot.busy = false;
         }
         n.width = width;
@@ -728,13 +875,16 @@ export function installRayTracingWebGpuBridge() {
                 size: 64,
                 usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
             });
+            slot.out = new Uint8Array(pxBytes);
         }
+        n.spareOut = new Uint8Array(pxBytes);
         rebuildNaniteBindGroups();
     }
 
-    function initNanitePipeline() {
+    async function initNanitePipeline() {
         const n = state.nanite;
-        if (!state.ready || !n.shaders || n.ready) return;
+        if (!state.ready || !n.shaders || n.ready || n.failed || n.initializing) return;
+        n.initializing = true;
         try {
             const dev = state.device;
             const b = (binding, type, hasDynamicOffset = false) => ({
@@ -808,18 +958,42 @@ export function installRayTracingWebGpuBridge() {
             const plShade = dev.createPipelineLayout({ bindGroupLayouts: [n.bglShade] });
 
             const mk = (layout, module, entryPoint) =>
-                dev.createComputePipeline({ layout, compute: { module, entryPoint } });
+                dev.createComputePipelineAsync({ layout, compute: { module, entryPoint } });
 
-            n.pipeReset = mk(plCull, modCull, "cs_reset_counters");
-            n.pipeCullInstances = mk(plCull, modCull, "cs_cull_instances");
-            n.pipeCullClusters = mk(plCull, modCull, "cs_cull_clusters");
-            n.pipeClear = mk(plRaster, modRaster, "cs_clear_targets");
-            n.pipeSwDepth = mk(plRaster, modRaster, "cs_sw_rasterize_depth");
-            n.pipeSwVis = mk(plRaster, modRaster, "cs_sw_rasterize_vis");
-            n.pipeHwDepth = mk(plRaster, modRaster, "cs_hw_rasterize_depth");
-            n.pipeHwVis = mk(plRaster, modRaster, "cs_hw_rasterize_vis");
-            n.pipeHiz = mk(plHiz, modHiz, "cs_build_hiz");
-            n.pipeShade = mk(plShade, modShade, "cs_shade_visbuffer");
+            const [
+                pipeReset,
+                pipeCullInstances,
+                pipeCullClusters,
+                pipeClear,
+                pipeSwDepth,
+                pipeSwVis,
+                pipeHwDepth,
+                pipeHwVis,
+                pipeHiz,
+                pipeShade,
+            ] = await Promise.all([
+                mk(plCull, modCull, "cs_reset_counters"),
+                mk(plCull, modCull, "cs_cull_instances"),
+                mk(plCull, modCull, "cs_cull_clusters"),
+                mk(plRaster, modRaster, "cs_clear_targets"),
+                mk(plRaster, modRaster, "cs_sw_rasterize_depth"),
+                mk(plRaster, modRaster, "cs_sw_rasterize_vis"),
+                mk(plRaster, modRaster, "cs_hw_rasterize_depth"),
+                mk(plRaster, modRaster, "cs_hw_rasterize_vis"),
+                mk(plHiz, modHiz, "cs_build_hiz"),
+                mk(plShade, modShade, "cs_shade_visbuffer"),
+            ]);
+
+            n.pipeReset = pipeReset;
+            n.pipeCullInstances = pipeCullInstances;
+            n.pipeCullClusters = pipeCullClusters;
+            n.pipeClear = pipeClear;
+            n.pipeSwDepth = pipeSwDepth;
+            n.pipeSwVis = pipeSwVis;
+            n.pipeHwDepth = pipeHwDepth;
+            n.pipeHwVis = pipeHwVis;
+            n.pipeHiz = pipeHiz;
+            n.pipeShade = pipeShade;
 
             n.uniformBuf = dev.createBuffer({
                 size: 384,
@@ -860,30 +1034,37 @@ export function installRayTracingWebGpuBridge() {
                 uploadNaniteSceneBuffers(s.inst, s.clust, s.vert, s.idx, s.count);
             }
         } catch (err) {
+            n.failed = true;
             console.warn("ProGPU Browser WebGPU Nanite init failed:", err);
+        } finally {
+            n.initializing = false;
         }
     }
 
     globalThis.progpuNaniteInit = (cull, raster, hiz, shade) => {
         state.nanite.shaders = { cull, raster, hiz, shade };
-        initNanitePipeline();
+        void initNanitePipeline();
     };
 
     globalThis.progpuNaniteReady = () => state.nanite.ready;
+    globalThis.progpuNaniteFailed = () => state.failed || state.nanite.failed;
+    globalThis.progpuNanitePending = () =>
+        state.nanite.slots[0].busy ||
+        state.nanite.slots[1].busy ||
+        state.nanite.latestFrame !== null;
 
     globalThis.progpuNaniteUploadScene = (inst, clust, vert, idx, instCount) => {
-        const copy = {
-            inst: new Uint8Array(inst),
-            clust: new Uint8Array(clust),
-            vert: new Uint8Array(vert),
-            idx: new Uint8Array(idx),
-            count: instCount >>> 0,
-        };
         if (!state.nanite.ready) {
-            state.nanite.pendingScene = copy;
+            state.nanite.pendingScene = {
+                inst: new Uint8Array(inst),
+                clust: new Uint8Array(clust),
+                vert: new Uint8Array(vert),
+                idx: new Uint8Array(idx),
+                count: instCount >>> 0,
+            };
             return false;
         }
-        uploadNaniteSceneBuffers(copy.inst, copy.clust, copy.vert, copy.idx, copy.count);
+        uploadNaniteSceneBuffers(inst, clust, vert, idx, instCount >>> 0);
         return true;
     };
 
@@ -985,24 +1166,31 @@ export function installRayTracingWebGpuBridge() {
                     return;
                 }
                 const mapped = new Uint8Array(rgbaBuf.getMappedRange());
-                const out = new Uint8Array(width * height * 4);
-                const rowBytes = width * 4;
-                if (paddedRow === rowBytes) {
-                    out.set(mapped.subarray(0, out.length));
-                } else {
-                    for (let y = 0; y < height; y++) {
-                        out.set(mapped.subarray(y * paddedRow, y * paddedRow + rowBytes), y * rowBytes);
-                    }
-                }
+                copyMappedRows(mapped, slot.out, width, height, paddedRow);
                 rgbaBuf.unmap();
 
                 const cntMapped = new Uint8Array(cntBuf.getMappedRange());
-                const cntOut = new Uint8Array(64);
-                cntOut.set(cntMapped.subarray(0, 64));
+                slot.cntOut.set(cntMapped.subarray(0, 64));
                 cntBuf.unmap();
 
-                n.latestFrame = out;
-                n.latestCounters = cntOut;
+                const prevFrame = n.latestFrame;
+                n.latestFrame = slot.out;
+                if (prevFrame) {
+                    slot.out = prevFrame;
+                } else {
+                    slot.out = n.spareOut;
+                    n.spareOut = null;
+                }
+
+                const prevCnt = n.latestCounters;
+                n.latestCounters = slot.cntOut;
+                if (prevCnt) {
+                    slot.cntOut = prevCnt;
+                } else {
+                    slot.cntOut = n.spareCntOut;
+                    n.spareCntOut = null;
+                }
+
                 n.latestMs = performance.now() - t0;
                 slot.busy = false;
             })
@@ -1012,13 +1200,40 @@ export function installRayTracingWebGpuBridge() {
         return true;
     };
 
-    globalThis.progpuNaniteTakeFrame = () => {
-        const f = state.nanite.latestFrame;
-        state.nanite.latestFrame = null;
-        return f;
+    globalThis.progpuNaniteTakeFrameInto = (dst) => {
+        const n = state.nanite;
+        const frame = n.latestFrame;
+        if (!frame || dst.byteLength !== frame.byteLength) return 0;
+        dst.set(frame);
+        n.spareOut = frame;
+        n.latestFrame = null;
+        return frame.byteLength;
     };
 
-    globalThis.progpuNaniteReadCounters = () => state.nanite.latestCounters;
+    globalThis.progpuNaniteReadCountersInto = (dst) => {
+        const n = state.nanite;
+        const cnt = n.latestCounters;
+        if (!cnt || dst.byteLength !== cnt.byteLength) return 0;
+        dst.set(cnt);
+        n.spareCntOut = cnt;
+        n.latestCounters = null;
+        return cnt.byteLength;
+    };
+
+    globalThis.progpuNaniteTakeFrame = () => {
+        const n = state.nanite;
+        const frame = n.latestFrame;
+        if (!frame) return null;
+        const copy = new Uint8Array(frame);
+        n.spareOut = frame;
+        n.latestFrame = null;
+        return copy;
+    };
+
+    globalThis.progpuNaniteReadCounters = () => {
+        const cnt = state.nanite.latestCounters;
+        return cnt ? new Uint8Array(cnt) : null;
+    };
 
     globalThis.progpuNaniteLastMs = () => state.nanite.latestMs;
 
@@ -1057,9 +1272,10 @@ export function installRayTracingWebGpuBridge() {
         return { tex, view: tex.createView() };
     }
 
-    function initObjGpuPipeline() {
+    async function initObjGpuPipeline() {
         const o = state.objGpu;
-        if (!state.ready || !o.shaderSource || o.ready) return;
+        if (!state.ready || !o.shaderSource || o.ready || o.failed || o.initializing) return;
+        o.initializing = true;
         try {
             const dev = state.device;
             const mod = dev.createShaderModule({ code: o.shaderSource });
@@ -1100,7 +1316,7 @@ export function installRayTracingWebGpuBridge() {
             };
 
             const makeMeshPipe = (transparent) =>
-                dev.createRenderPipeline({
+                dev.createRenderPipelineAsync({
                     layout: plMesh,
                     vertex: {
                         module: mod,
@@ -1143,71 +1359,76 @@ export function installRayTracingWebGpuBridge() {
                     },
                 });
 
-            o.pipeOpaque = makeMeshPipe(false);
-            o.pipeTransparent = makeMeshPipe(true);
-
-            o.pipeFloor = dev.createRenderPipeline({
-                layout: plFrameOnly,
-                vertex: { module: mod, entryPoint: "vs_floor", buffers: [] },
-                primitive: { topology: "triangle-list" },
-                depthStencil: {
-                    format: "depth32float",
-                    depthWriteEnabled: true,
-                    depthCompare: "greater-equal",
-                },
-                multisample: { count: 4 },
-                fragment: {
-                    module: mod,
-                    entryPoint: "fs_floor",
-                    targets: [{ format: "rgba8unorm" }],
-                },
-            });
-
-            o.pipeLines = dev.createRenderPipeline({
-                layout: plFrameOnly,
-                vertex: {
-                    module: mod,
-                    entryPoint: "vs_overlay",
-                    buffers: [
-                        {
-                            arrayStride: 32,
-                            stepMode: "vertex",
-                            attributes: [
-                                { format: "float32x3", offset: 0, shaderLocation: 0 },
-                                { format: "float32x4", offset: 16, shaderLocation: 1 },
-                            ],
-                        },
-                    ],
-                },
-                primitive: { topology: "line-list" },
-                depthStencil: {
-                    format: "depth32float",
-                    depthWriteEnabled: false,
-                    depthCompare: "greater-equal",
-                },
-                multisample: { count: 4 },
-                fragment: {
-                    module: mod,
-                    entryPoint: "fs_overlay",
-                    targets: [
-                        {
-                            format: "rgba8unorm",
-                            blend: {
-                                color: {
-                                    srcFactor: "src-alpha",
-                                    dstFactor: "one-minus-src-alpha",
-                                    operation: "add",
-                                },
-                                alpha: {
-                                    srcFactor: "one",
-                                    dstFactor: "one-minus-src-alpha",
-                                    operation: "add",
+            const [pipeOpaque, pipeTransparent, pipeFloor, pipeLines] = await Promise.all([
+                makeMeshPipe(false),
+                makeMeshPipe(true),
+                dev.createRenderPipelineAsync({
+                    layout: plFrameOnly,
+                    vertex: { module: mod, entryPoint: "vs_floor", buffers: [] },
+                    primitive: { topology: "triangle-list" },
+                    depthStencil: {
+                        format: "depth32float",
+                        depthWriteEnabled: true,
+                        depthCompare: "greater-equal",
+                    },
+                    multisample: { count: 4 },
+                    fragment: {
+                        module: mod,
+                        entryPoint: "fs_floor",
+                        targets: [{ format: "rgba8unorm" }],
+                    },
+                }),
+                dev.createRenderPipelineAsync({
+                    layout: plFrameOnly,
+                    vertex: {
+                        module: mod,
+                        entryPoint: "vs_overlay",
+                        buffers: [
+                            {
+                                arrayStride: 32,
+                                stepMode: "vertex",
+                                attributes: [
+                                    { format: "float32x3", offset: 0, shaderLocation: 0 },
+                                    { format: "float32x4", offset: 16, shaderLocation: 1 },
+                                ],
+                            },
+                        ],
+                    },
+                    primitive: { topology: "line-list" },
+                    depthStencil: {
+                        format: "depth32float",
+                        depthWriteEnabled: false,
+                        depthCompare: "greater-equal",
+                    },
+                    multisample: { count: 4 },
+                    fragment: {
+                        module: mod,
+                        entryPoint: "fs_overlay",
+                        targets: [
+                            {
+                                format: "rgba8unorm",
+                                blend: {
+                                    color: {
+                                        srcFactor: "src-alpha",
+                                        dstFactor: "one-minus-src-alpha",
+                                        operation: "add",
+                                    },
+                                    alpha: {
+                                        srcFactor: "one",
+                                        dstFactor: "one-minus-src-alpha",
+                                        operation: "add",
+                                    },
                                 },
                             },
-                        },
-                    ],
-                },
-            });
+                        ],
+                    },
+                }),
+            ]);
+
+            o.pipeOpaque = pipeOpaque;
+            o.pipeTransparent = pipeTransparent;
+            o.pipeFloor = pipeFloor;
+            o.pipeLines = pipeLines;
 
             o.frameBuf = dev.createBuffer({
                 size: 112,
@@ -1238,6 +1459,8 @@ export function installRayTracingWebGpuBridge() {
         } catch (err) {
             o.failed = true;
             console.warn("ProGPU Browser WebGPU OBJ PBR pipeline init failed:", err);
+        } finally {
+            o.initializing = false;
         }
     }
 
@@ -1247,15 +1470,18 @@ export function installRayTracingWebGpuBridge() {
         o.msaaTex?.destroy();
         o.resolveTex?.destroy();
         o.depthTex?.destroy();
+        o.latestFrame = null;
         for (const slot of o.slots) {
             if (slot.buf && !slot.busy) slot.buf.destroy();
             slot.buf = null;
+            slot.out = null;
             slot.busy = false;
         }
         const dev = state.device;
         o.width = width;
         o.height = height;
         o.paddedRow = Math.ceil((width * 4) / 256) * 256;
+        const byteLen = width * height * 4;
         o.msaaTex = dev.createTexture({
             size: [width, height, 1],
             sampleCount: 4,
@@ -1282,12 +1508,14 @@ export function installRayTracingWebGpuBridge() {
                 size: o.paddedRow * height,
                 usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
             });
+            slot.out = new Uint8Array(byteLen);
         }
+        o.spareOut = new Uint8Array(byteLen);
     }
 
     globalThis.progpuObjGpuInit = (wgslSource) => {
         state.objGpu.shaderSource = wgslSource;
-        initObjGpuPipeline();
+        void initObjGpuPipeline();
     };
 
     globalThis.progpuObjGpuReady = () => state.objGpu.ready;
@@ -1305,7 +1533,7 @@ export function installRayTracingWebGpuBridge() {
     globalThis.progpuObjGpuUploadTexture = (width, height, rgbaBytes) => {
         const o = state.objGpu;
         if (!o.ready) return false;
-        o.sceneTextures.push(createRgbaTexture(width, height, new Uint8Array(rgbaBytes)));
+        o.sceneTextures.push(createRgbaTexture(width, height, rgbaBytes));
         return true;
     };
 
@@ -1398,7 +1626,10 @@ export function installRayTracingWebGpuBridge() {
             o.pointsBuf = createMappedGpuBuffer(GPUBufferUsage.VERTEX, points);
             o.pointsCount = Math.floor(points.byteLength / 32);
         }
-        o.latestFrame = null;
+        if (o.latestFrame) {
+            o.spareOut = o.latestFrame;
+            o.latestFrame = null;
+        }
         return true;
         } catch (err) {
             o.failed = true;
@@ -1469,15 +1700,12 @@ export function installRayTracingWebGpuBridge() {
         });
 
         pass.setBindGroup(0, o.bgFrame);
-        if (showFloor) {
-            pass.setPipeline(o.pipeFloor);
-            pass.draw(6, 1, 0, 0);
-        }
 
-        if (o.vbuf && o.ibuf && o.batches.length > 0) {
+        // 1. Opaque Mesh Batches FIRST (populates Reverse-Z depth so hardware Early-Z culls covered floor!)
+        const hasMesh = Boolean(o.vbuf && o.ibuf && o.batches.length > 0);
+        if (hasMesh) {
             pass.setVertexBuffer(0, o.vbuf);
             pass.setIndexBuffer(o.ibuf, "uint32");
-
             pass.setPipeline(o.pipeOpaque);
             for (const b of o.batches) {
                 if (!b.transparent && o.materials[b.matIdx]) {
@@ -1485,11 +1713,22 @@ export function installRayTracingWebGpuBridge() {
                     pass.drawIndexed(b.indexCount, 1, b.firstIndex, 0, 0);
                 }
             }
+        }
 
+        // 2. Studio Grid Floor SECOND (opaque; Early-Z rejects covered pixels, writes depth before glass!)
+        if (showFloor) {
+            pass.setPipeline(o.pipeFloor);
+            pass.draw(6, 1, 0, 0);
+        }
+
+        // 3. Transparent / Glass Batches THIRD
+        if (hasMesh) {
             let boundTrans = false;
             for (const b of o.batches) {
                 if (b.transparent && o.materials[b.matIdx]) {
                     if (!boundTrans) {
+                        pass.setVertexBuffer(0, o.vbuf);
+                        pass.setIndexBuffer(o.ibuf, "uint32");
                         pass.setPipeline(o.pipeTransparent);
                         boundTrans = true;
                     }
@@ -1539,22 +1778,20 @@ export function installRayTracingWebGpuBridge() {
                     return;
                 }
                 const mapped = new Uint8Array(staging.getMappedRange());
-                const out = new Uint8Array(width * height * 4);
-                const rowBytes = width * 4;
-                if (paddedRow === rowBytes) {
-                    out.set(mapped.subarray(0, out.length));
-                } else {
-                    for (let y = 0; y < height; y++) {
-                        out.set(
-                            mapped.subarray(y * paddedRow, y * paddedRow + rowBytes),
-                            y * rowBytes
-                        );
-                    }
-                }
-                staging.unmap();
                 if (o.sceneGen === dispatchGen) {
-                    o.latestFrame = out;
+                    copyMappedRows(mapped, slot.out, width, height, paddedRow);
+                    staging.unmap();
+                    const prev = o.latestFrame;
+                    o.latestFrame = slot.out;
+                    if (prev) {
+                        slot.out = prev;
+                    } else {
+                        slot.out = o.spareOut;
+                        o.spareOut = null;
+                    }
                     o.latestMs = performance.now() - t0;
+                } else {
+                    staging.unmap();
                 }
                 slot.busy = false;
             })
@@ -1564,10 +1801,24 @@ export function installRayTracingWebGpuBridge() {
         return true;
     };
 
+    globalThis.progpuObjGpuTakeFrameInto = (dst) => {
+        const o = state.objGpu;
+        const frame = o.latestFrame;
+        if (!frame || dst.byteLength !== frame.byteLength) return 0;
+        dst.set(frame);
+        o.spareOut = frame;
+        o.latestFrame = null;
+        return frame.byteLength;
+    };
+
     globalThis.progpuObjGpuTakeFrame = () => {
-        const f = state.objGpu.latestFrame;
-        state.objGpu.latestFrame = null;
-        return f;
+        const o = state.objGpu;
+        const frame = o.latestFrame;
+        if (!frame) return null;
+        const copy = new Uint8Array(frame);
+        o.spareOut = frame;
+        o.latestFrame = null;
+        return copy;
     };
 
     globalThis.progpuObjGpuLastMs = () => state.objGpu.latestMs;

@@ -147,8 +147,8 @@ mod browser_bridge {
         #[wasm_bindgen(js_name = progpuRtBrowserDispatch)]
         pub fn dispatch(uniforms: &[u8], width: u32, height: u32) -> bool;
 
-        #[wasm_bindgen(js_name = progpuRtBrowserTakeFrame)]
-        pub fn take_frame() -> JsValue;
+        #[wasm_bindgen(js_name = progpuRtBrowserTakeFrameInto)]
+        pub fn take_frame_into(dst: &mut [u8]) -> u32;
 
         #[wasm_bindgen(js_name = progpuRtBrowserLastMs)]
         pub fn last_ms() -> f64;
@@ -502,12 +502,24 @@ impl StudioRayTracingEngine {
     }
 
     /// Render a single frame (using fast interactive IPR scaling when `interactive == true`)
-    /// and return packed `RGBA8` pixels + telemetry.
+    /// into a newly allocated buffer (convenience wrapper over [`Self::render_frame_into`]).
     pub fn render_frame(
         &mut self,
         config: &StudioRenderConfig,
         interactive: bool,
     ) -> Result<(Vec<u8>, FrameTelemetry), String> {
+        let mut rgba = Vec::new();
+        let telemetry = self.render_frame_into(config, interactive, &mut rgba)?;
+        Ok((rgba, telemetry))
+    }
+
+    /// Zero-allocation render path writing packed `RGBA8` pixels directly into `out`.
+    pub fn render_frame_into(
+        &mut self,
+        config: &StudioRenderConfig,
+        interactive: bool,
+        out: &mut Vec<u8>,
+    ) -> Result<FrameTelemetry, String> {
         // When transitioning from interactive low-res preview back to full-res, reset accumulation!
         if self.last_render_was_interactive && !interactive {
             self.reset_accumulation();
@@ -518,22 +530,23 @@ impl StudioRayTracingEngine {
 
         #[cfg(not(target_os = "emscripten"))]
         {
-            self.render_frame_native(config, &settings, interactive)
+            self.render_frame_native_into(config, &settings, interactive, out)
         }
 
         #[cfg(target_os = "emscripten")]
         {
-            self.render_frame_browser(config, &settings, interactive)
+            self.render_frame_browser_into(config, &settings, interactive, out)
         }
     }
 
     #[cfg(not(target_os = "emscripten"))]
-    fn render_frame_native(
+    fn render_frame_native_into(
         &mut self,
         config: &StudioRenderConfig,
         settings: &RayTracingRenderSettings,
         interactive: bool,
-    ) -> Result<(Vec<u8>, FrameTelemetry), String> {
+        out: &mut Vec<u8>,
+    ) -> Result<FrameTelemetry, String> {
         let start = Instant::now();
         let mut effective = *settings;
         if !self.supports_preference(effective.backend_preference) {
@@ -561,6 +574,7 @@ impl StudioRayTracingEngine {
                 .render_frame(&effective)
                 .map_err(|e| e.to_string())?;
             let (_, _, rgba) = renderer.read_rgba8_blocking().map_err(|e| e.to_string())?;
+            *out = rgba;
             self.accumulated_frames = stats.accumulated_frames;
             let render_ms = start.elapsed().as_secs_f64() * 1000.0;
             self.smoothed_ms = self.smoothed_ms * 0.78 + render_ms * 0.22;
@@ -570,44 +584,45 @@ impl StudioRayTracingEngine {
                 0.0
             };
             let converged = self.is_converged(config, interactive);
-            return Ok((
-                rgba,
-                FrameTelemetry {
-                    width: stats.width,
-                    height: stats.height,
-                    active_tier: stats.active_tier,
-                    accumulated_frames: stats.accumulated_frames,
-                    total_samples_per_pixel: stats.total_samples_per_pixel,
-                    triangle_count: stats.triangle_count,
-                    bvh_node_count: stats.bvh_node_count,
-                    estimated_total_rays: stats.estimated_total_rays,
-                    render_ms,
-                    smoothed_fps: (1000.0 / self.smoothed_ms.max(0.1)).min(999.0),
-                    mrays_per_sec: mrays,
-                    interactive_preview: interactive,
-                    converged,
-                    adapter_name: self.capabilities.adapter_summary.clone(),
-                    backend_label: "Native wgpu 31".to_owned(),
-                    blas_compacted: stats.blas_compacted,
-                    using_vertex_return: stats.using_vertex_return,
-                    using_invocation_reorder: stats.using_invocation_reorder,
-                    using_indirect_dispatch: stats.using_indirect_dispatch,
-                    blas_build_count: stats.blas_build_count,
-                    tlas_update_count: stats.tlas_update_count,
-                },
-            ));
+            return Ok(FrameTelemetry {
+                width: stats.width,
+                height: stats.height,
+                active_tier: stats.active_tier,
+                accumulated_frames: stats.accumulated_frames,
+                total_samples_per_pixel: stats.total_samples_per_pixel,
+                triangle_count: stats.triangle_count,
+                bvh_node_count: stats.bvh_node_count,
+                estimated_total_rays: stats.estimated_total_rays,
+                render_ms,
+                smoothed_fps: (1000.0 / self.smoothed_ms.max(0.1)).min(999.0),
+                mrays_per_sec: mrays,
+                interactive_preview: interactive,
+                converged,
+                adapter_name: self.capabilities.adapter_summary.clone(),
+                backend_label: "Native wgpu 31".to_owned(),
+                blas_compacted: stats.blas_compacted,
+                using_vertex_return: stats.using_vertex_return,
+                using_invocation_reorder: stats.using_invocation_reorder,
+                using_indirect_dispatch: stats.using_indirect_dispatch,
+                blas_build_count: stats.blas_build_count,
+                tlas_update_count: stats.tlas_update_count,
+            });
         }
 
-        self.render_frame_cpu(config, settings, interactive, "Native CPU SAH-BVH")
+        let (rgba, tel) =
+            self.render_frame_cpu(config, settings, interactive, "Native CPU SAH-BVH")?;
+        *out = rgba;
+        Ok(tel)
     }
 
     #[cfg(target_os = "emscripten")]
-    fn render_frame_browser(
+    fn render_frame_browser_into(
         &mut self,
         config: &StudioRenderConfig,
         settings: &RayTracingRenderSettings,
         interactive: bool,
-    ) -> Result<(Vec<u8>, FrameTelemetry), String> {
+        out: &mut Vec<u8>,
+    ) -> Result<FrameTelemetry, String> {
         let width = settings.width.max(64);
         let height = settings.height.max(64);
         let status = browser_bridge::status();
@@ -639,66 +654,57 @@ impl StudioRayTracingEngine {
                 self.accumulated_frames = 0;
             }
 
-            // 1. Harvest any completed GPU frame from the double-buffered ping-pong ring.
-            let taken = browser_bridge::take_frame();
-            if !taken.is_null() && !taken.is_undefined() {
-                let array = js_sys::Uint8Array::new(&taken);
-                let mut pixels = vec![0u8; array.length() as usize];
-                array.copy_to(&mut pixels);
-                if pixels.len() == (width as usize) * (height as usize) * 4 {
-                    self.accumulated_frames = self.accumulated_frames.saturating_add(1);
-                    self.browser_has_gpu_frame = true;
+            // 1. Harvest any completed GPU frame directly into `out` (zero allocation!).
+            let byte_len = (width as usize) * (height as usize) * 4;
+            out.resize(byte_len, 0);
+            let copied = browser_bridge::take_frame_into(out) as usize;
+            if copied == byte_len {
+                self.accumulated_frames = self.accumulated_frames.saturating_add(1);
+                self.browser_has_gpu_frame = true;
 
-                    let converged = self.is_converged(config, interactive);
-                    // Immediately pipeline next GPU frame into the alternate staging slot!
-                    if !converged {
-                        effective.frame_index = self.accumulated_frames;
-                        let next_uniforms = self.buffers.build_uniforms(
-                            &self.compiled_scene,
-                            &effective,
-                            self.accumulated_frames,
-                        );
-                        let _ = browser_bridge::dispatch(
-                            bytemuck::bytes_of(&next_uniforms),
-                            width,
-                            height,
-                        );
-                    }
-
-                    let render_ms = browser_bridge::last_ms().max(0.1);
-                    self.smoothed_ms = self.smoothed_ms * 0.78 + render_ms * 0.22;
-                    let spp = effective.samples_per_frame.max(1);
-                    let primary = (width as u64) * (height as u64) * (spp as u64);
-                    let est_rays = primary
-                        .saturating_mul(effective.max_bounces.max(1) as u64)
-                        .saturating_mul(if effective.enable_shadows { 2 } else { 1 });
-                    return Ok((
-                        pixels,
-                        FrameTelemetry {
-                            width,
-                            height,
-                            active_tier: RayTracingTier::ComputeBvh,
-                            accumulated_frames: self.accumulated_frames,
-                            total_samples_per_pixel: self.accumulated_frames.saturating_mul(spp),
-                            triangle_count: self.buffers.hw_triangles.len() as u32,
-                            bvh_node_count: self.buffers.bvh_nodes.len() as u32,
-                            estimated_total_rays: est_rays,
-                            render_ms,
-                            smoothed_fps: (1000.0 / self.smoothed_ms.max(0.1)).min(999.0),
-                            mrays_per_sec: (est_rays as f64) / (render_ms * 1_000.0),
-                            interactive_preview: interactive,
-                            converged,
-                            adapter_name: adapter_label,
-                            backend_label: "Browser WebGPU Compute (Double-Buffered)".to_owned(),
-                            blas_compacted: false,
-                            using_vertex_return: false,
-                            using_invocation_reorder: false,
-                            using_indirect_dispatch: false,
-                            blas_build_count: 0,
-                            tlas_update_count: 0,
-                        },
-                    ));
+                let converged = self.is_converged(config, interactive);
+                // Immediately pipeline next GPU frame into the alternate staging slot!
+                if !converged {
+                    effective.frame_index = self.accumulated_frames;
+                    let next_uniforms = self.buffers.build_uniforms(
+                        &self.compiled_scene,
+                        &effective,
+                        self.accumulated_frames,
+                    );
+                    let _ =
+                        browser_bridge::dispatch(bytemuck::bytes_of(&next_uniforms), width, height);
                 }
+
+                let render_ms = browser_bridge::last_ms().max(0.1);
+                self.smoothed_ms = self.smoothed_ms * 0.78 + render_ms * 0.22;
+                let spp = effective.samples_per_frame.max(1);
+                let primary = (width as u64) * (height as u64) * (spp as u64);
+                let est_rays = primary
+                    .saturating_mul(effective.max_bounces.max(1) as u64)
+                    .saturating_mul(if effective.enable_shadows { 2 } else { 1 });
+                return Ok(FrameTelemetry {
+                    width,
+                    height,
+                    active_tier: RayTracingTier::ComputeBvh,
+                    accumulated_frames: self.accumulated_frames,
+                    total_samples_per_pixel: self.accumulated_frames.saturating_mul(spp),
+                    triangle_count: self.buffers.hw_triangles.len() as u32,
+                    bvh_node_count: self.buffers.bvh_nodes.len() as u32,
+                    estimated_total_rays: est_rays,
+                    render_ms,
+                    smoothed_fps: (1000.0 / self.smoothed_ms.max(0.1)).min(999.0),
+                    mrays_per_sec: (est_rays as f64) / (render_ms * 1_000.0),
+                    interactive_preview: interactive,
+                    converged,
+                    adapter_name: adapter_label,
+                    backend_label: "Browser WebGPU Compute (Double-Buffered)".to_owned(),
+                    blas_compacted: false,
+                    using_vertex_return: false,
+                    using_invocation_reorder: false,
+                    using_indirect_dispatch: false,
+                    blas_build_count: 0,
+                    tlas_update_count: 0,
+                });
             }
 
             // 2. Dispatch into an available staging slot if idle.
@@ -725,9 +731,10 @@ impl StudioRayTracingEngine {
             cpu_settings.height = cpu_h;
             cpu_settings.samples_per_frame = 1;
             cpu_settings.max_bounces = 3;
-            let res = self.render_frame_cpu(config, &cpu_settings, true, &adapter_label);
+            let (rgba, tel) = self.render_frame_cpu(config, &cpu_settings, true, &adapter_label)?;
+            *out = rgba;
             self.accumulated_frames = 0;
-            return res;
+            return Ok(tel);
         }
 
         let cpu_w = if interactive {
@@ -743,7 +750,10 @@ impl StudioRayTracingEngine {
         cpu_settings.height = cpu_h;
         cpu_settings.samples_per_frame = 1;
         cpu_settings.max_bounces = cpu_settings.max_bounces.min(4);
-        self.render_frame_cpu(config, &cpu_settings, interactive, &adapter_label)
+        let (rgba, tel) =
+            self.render_frame_cpu(config, &cpu_settings, interactive, &adapter_label)?;
+        *out = rgba;
+        Ok(tel)
     }
 
     fn render_frame_cpu(
