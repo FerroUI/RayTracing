@@ -275,6 +275,7 @@ export function installRayTracingWebGpuBridge() {
     function ensureUiTarget(width, height) {
         if (state.uiW === width && state.uiH === height && state.uiTex) return;
         state.uiTex?.destroy();
+        state.uiLatestFrame = null;
         for (const slot of state.uiSlots) {
             if (slot.buf && !slot.busy) slot.buf.destroy();
             slot.buf = null;

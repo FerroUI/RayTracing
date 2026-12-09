@@ -146,6 +146,642 @@ fn aces_tonemap(x: vec3<f32>) -> vec3<f32> {
     return clamp((x * (a * x + b)) / (x * (c * x + d) + e), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
+// =============================================================================
+// MODE 4: 3D SPECTRAL RAY-TRACED FERROFLUID CRYSTAL GLASS BENTO TABLET
+// =============================================================================
+
+const FERRO_HX: f32 = 1.00;
+const FERRO_HZ: f32 = 1.07;
+const FERRO_HY: f32 = 0.124;
+
+fn ferro_smin(a: f32, b: f32, k: f32) -> f32 {
+    let h = max(k - abs(a - b), 0.0) / k;
+    return min(a, b) - h * h * k * 0.25;
+}
+
+fn ferro_smax(a: f32, b: f32, k: f32) -> f32 {
+    return -ferro_smin(-a, -b, k);
+}
+
+fn ferro_bevel_extrude(d_xz: f32, d_y: f32, r: f32) -> f32 {
+    let q = vec2<f32>(d_xz + r, d_y + r);
+    return min(max(q.x, q.y), 0.0) + length(max(q, vec2<f32>(0.0, 0.0))) - r;
+}
+
+fn ferro_round_cone(p: vec3<f32>, h: f32, r1: f32, r2: f32) -> f32 {
+    let b = (r1 - r2) / h;
+    let a = sqrt(max(1.0 - b * b, 1e-4));
+    let q = vec2<f32>(length(p.xz), p.y);
+    let k = dot(q, vec2<f32>(-b, a));
+    if (k < 0.0) {
+        return length(q) - r1;
+    }
+    if (k > a * h) {
+        return length(q - vec2<f32>(0.0, h)) - r2;
+    }
+    return dot(q, vec2<f32>(a, b)) - r1;
+}
+
+fn ferro_inv_smooth(lo: f32, hi: f32, x: f32) -> f32 {
+    return 1.0 - smoothstep(lo, hi, x);
+}
+
+// Broad, sculptural radial surface-tension fluted waves radiating from the ferrofluid cluster
+// across C_top, L2, R3, and ALL the way down C_bot (staying cleanly flat at the outer crystal walls!)
+fn ferro_ripple_height(xz: vec2<f32>, anim_t: f32, spike_scale: f32) -> f32 {
+    let dp = xz - vec2<f32>(0.012, 0.035);
+    // Elliptical reach extended along Z so bold radial petals sweep across both C_top AND C_bot!
+    let r_ell = length(vec2<f32>(dp.x / 0.86, dp.y / 1.06));
+    let ang = atan2(dp.y, dp.x);
+    let edge_guard = ferro_inv_smooth(0.84, 0.94, abs(xz.x)) * ferro_inv_smooth(0.92, 1.02, abs(xz.y));
+    let r_env = ferro_inv_smooth(0.32, 0.96, r_ell) * smoothstep(0.08, 0.24, r_ell) * edge_guard;
+    // 13 broad sculptural petals with gentle organic angular modulation (silky smooth liquid-lens optics!)
+    let ang_warp = ang + 0.08 * sin(4.0 * ang + 0.60);
+    let fluted = 0.78 * cos(13.0 * ang_warp + 0.15 + anim_t * 0.40)
+               + 0.22 * cos(7.0 * ang - 0.85);
+    let moat = -0.018 * ferro_inv_smooth(0.28, 0.76, r_ell) * smoothstep(0.05, 0.22, r_ell) * edge_guard;
+    return (fluted * r_env * 0.064 + moat) * spike_scale;
+}
+
+// Raised molded crystal glass bento tile (delicate glowing glass rim + clean clear flat pane)
+fn ferro_tile_sdf(
+    p: vec3<f32>,
+    u0: f32,
+    u1: f32,
+    v0: f32,
+    v1: f32,
+    corner_r: f32,
+    height: f32,
+    rim_w: f32,
+    dish: f32,
+    y_base: f32,
+) -> f32 {
+    let x0 = u0 * 2.0 - 1.0;
+    let x1 = u1 * 2.0 - 1.0;
+    let z0 = (v0 * 2.0 - 1.0) * FERRO_HZ;
+    let z1 = (v1 * 2.0 - 1.0) * FERRO_HZ;
+    let c = vec2<f32>((x0 + x1) * 0.5, (z0 + z1) * 0.5);
+    let h = vec2<f32>((x1 - x0) * 0.5, (z1 - z0) * 0.5);
+    let d2 = sd_rounded_box(p.xz - c, h, min(corner_r, min(h.x, h.y)));
+    let mid_y = y_base + height * 0.5 - 0.015;
+    let half_h = height * 0.5 + 0.015;
+    let d_outer = ferro_bevel_extrude(d2, abs(p.y - mid_y) - half_h, 0.0075);
+    if (dish <= 0.0005) {
+        return d_outer;
+    }
+    let y_well = y_base + height - dish;
+    let d_cut = ferro_bevel_extrude(d2 + rim_w, y_well - p.y, 0.0045);
+    return ferro_smax(d_outer, -d_cut, 0.003);
+}
+
+// 23 cleanly separated, sculptural Rosensweig ferrofluid spires matching the exact reference crown!
+fn ferro_spikes_sdf(p: vec3<f32>, y_base: f32, anim_t: f32, spike_scale: f32) -> f32 {
+    let bc = p - vec3<f32>(0.012, y_base + 0.14 * spike_scale, 0.030);
+    let b_dist = length(bc) - 0.72;
+    if (b_dist > 0.18) {
+        return b_dist;
+    }
+
+    // (x, z, height, base_radius): smoothly terraced obsidian-chrome crown with crisp rounded tips!
+    var spikes = array<vec4<f32>, 23>(
+        // Row 0 — Iconic back-top 4 prominent rounded spires silhouetted cleanly against C_top!
+        vec4<f32>(-0.295, -0.220, 0.240, 0.112),
+        vec4<f32>(-0.130, -0.330, 0.295, 0.118),
+        vec4<f32>( 0.085, -0.340, 0.305, 0.120),
+        vec4<f32>( 0.280, -0.260, 0.275, 0.114),
+        // Row 1 — Upper-mid crest (5 well-separated sculptural spires)
+        vec4<f32>(-0.360, -0.035, 0.205, 0.105),
+        vec4<f32>(-0.190, -0.110, 0.280, 0.115),
+        vec4<f32>( 0.005, -0.140, 0.300, 0.118),
+        vec4<f32>( 0.205, -0.100, 0.295, 0.116),
+        vec4<f32>( 0.375, -0.050, 0.230, 0.108),
+        // Row 2 — Center crown (5 lush evenly terraced spires)
+        vec4<f32>(-0.300,  0.135, 0.210, 0.106),
+        vec4<f32>(-0.105,  0.075, 0.290, 0.118),
+        vec4<f32>( 0.100,  0.080, 0.285, 0.118),
+        vec4<f32>( 0.300,  0.110, 0.255, 0.112),
+        vec4<f32>( 0.435,  0.165, 0.170, 0.098),
+        // Row 3 — Lower-mid flank (4 sculpted spires)
+        vec4<f32>(-0.220,  0.295, 0.190, 0.104),
+        vec4<f32>(-0.025,  0.235, 0.250, 0.112),
+        vec4<f32>( 0.185,  0.255, 0.240, 0.110),
+        vec4<f32>( 0.340,  0.305, 0.190, 0.104),
+        // Row 4 — Front bubbling liquid buds melting cleanly into the bottom-center radial petals!
+        vec4<f32>(-0.125,  0.395, 0.140, 0.096),
+        vec4<f32>( 0.065,  0.390, 0.160, 0.098),
+        vec4<f32>( 0.235,  0.415, 0.135, 0.094),
+        vec4<f32>(-0.380,  0.195, 0.125, 0.092),
+        vec4<f32>( 0.020,  0.480, 0.105, 0.088)
+    );
+
+    var d: f32 = 100000.0;
+    for (var i = 0; i < 23; i = i + 1) {
+        let s = spikes[i];
+        let phase = f32(i) * 1.23;
+        let pulse = select(1.0, 1.0 + 0.08 * sin(anim_t * 2.0 + phase), anim_t > 0.0001);
+        let sh = s.z * spike_scale * pulse;
+        let q = vec3<f32>(p.x - s.x, p.y - (y_base - 0.028), p.z - s.y);
+        // Smooth rounded liquid droplet tip catching crisp crescent chrome highlight!
+        let tip_r = mix(0.030, 0.038, clamp(0.28 - s.z, 0.0, 1.0));
+        let ds = ferro_round_cone(q, sh, s.w * 1.04, tip_r);
+        d = ferro_smin(d, ds, 0.058);
+    }
+    return d;
+}
+
+// Complete unified 3D solid crystal-glass SDF: slab + header groove + 3 window dots +
+// all raised beveled bento UI tiles + 2 pill toggle switches + smooth-blended ferrofluid crown!
+fn ferro_map(p: vec3<f32>, anim_t: f32, spike_scale: f32, bevel_scale: f32) -> f32 {
+    let ripple = ferro_ripple_height(p.xz, anim_t, spike_scale);
+    let top_mask = smoothstep(-0.02, 0.08, p.y);
+    let y_top = FERRO_HY + ripple * top_mask;
+
+    // 1. Main crystal glass block with crisp outer rounded corners and beveled edges
+    let d_xz = sd_rounded_box(p.xz, vec2<f32>(FERRO_HX, FERRO_HZ), 0.086);
+    let y_mid = (y_top - FERRO_HY) * 0.5;
+    let y_half = (y_top + FERRO_HY) * 0.5;
+    let r_bev = clamp(0.017 * bevel_scale, 0.008, 0.028);
+    var d = ferro_bevel_extrude(d_xz, abs(p.y - y_mid) - y_half, r_bev);
+
+    // 2. Top UI layer (only evaluated inside the thin top UI band!)
+    if (p.y > FERRO_HY - 0.045) {
+        if (p.y < FERRO_HY + 0.115) {
+            // Crisp clean horizontal header divider seam at v = 0.114 (z = -0.826)
+            let z_div = (0.114 * 2.0 - 1.0) * FERRO_HZ;
+            let d_div_groove = ferro_bevel_extrude(
+                sd_rounded_box(p.xz - vec2<f32>(0.0, z_div), vec2<f32>(FERRO_HX - 0.008, 0.006), 0.003),
+                (FERRO_HY - 0.013) - p.y,
+                0.0035
+            );
+            d = ferro_smax(d, -d_div_groove, 0.003);
+
+            var d_ui: f32 = 100000.0;
+
+            // 3 circular window control buttons at top-left (v = 0.056, u = 0.078, 0.152, 0.226)
+            let z_btn = (0.056 * 2.0 - 1.0) * FERRO_HZ;
+            for (var k = 0; k < 3; k = k + 1) {
+                let u_btn = 0.078 + f32(k) * 0.074;
+                let x_btn = u_btn * 2.0 - 1.0;
+                let r_cyl = length(p.xz - vec2<f32>(x_btn, z_btn)) - 0.048;
+                let btn_h = 0.032;
+                let cyl = ferro_bevel_extrude(
+                    r_cyl,
+                    abs(p.y - (FERRO_HY + btn_h * 0.5 - 0.01)) - (btn_h * 0.5 + 0.01),
+                    0.0065
+                );
+                let dimple = length(p - vec3<f32>(x_btn, FERRO_HY + btn_h + 0.014, z_btn)) - 0.036;
+                d_ui = min(d_ui, ferro_smax(cyl, -dimple, 0.0035));
+            }
+
+            // Delicate jewel-like raised crystal-glass bento trays (generous outer slab crystal margin!)
+            let yb = y_top;
+            let card_h = 0.025;
+            let rim = 0.013;
+            let dish = 0.011;
+
+            // Left Column: L1, L2, Left Pill Toggle, Bottom-Left 2x2 keys (clean outer margin u>=0.048)
+            d_ui = min(d_ui, ferro_tile_sdf(p, 0.046, 0.274, 0.142, 0.366, 0.042, card_h, rim, dish, yb));
+            d_ui = min(d_ui, ferro_tile_sdf(p, 0.046, 0.274, 0.390, 0.625, 0.042, card_h, rim, dish, yb));
+            // Left Toggle Switch track + left raised circular knob
+            d_ui = min(d_ui, ferro_tile_sdf(p, 0.058, 0.268, 0.654, 0.718, 0.066, 0.023, 0.010, 0.008, yb));
+            d_ui = min(d_ui, ferro_tile_sdf(p, 0.064, 0.172, 0.659, 0.713, 0.054, 0.034, 0.009, 0.004, yb));
+            // Bottom-Left 2x2 keycaps (inset cleanly from outer bottom-left bevel)
+            d_ui = min(d_ui, ferro_tile_sdf(p, 0.056, 0.158, 0.746, 0.842, 0.028, 0.029, 0.012, 0.009, yb));
+            d_ui = min(d_ui, ferro_tile_sdf(p, 0.178, 0.280, 0.746, 0.842, 0.028, 0.029, 0.012, 0.009, yb));
+            d_ui = min(d_ui, ferro_tile_sdf(p, 0.056, 0.158, 0.862, 0.952, 0.028, 0.029, 0.012, 0.009, yb));
+            d_ui = min(d_ui, ferro_tile_sdf(p, 0.178, 0.280, 0.862, 0.952, 0.028, 0.029, 0.012, 0.009, yb));
+
+            // Center Column: Top-Center & Bottom-Center large panels
+            d_ui = min(d_ui, ferro_tile_sdf(p, 0.296, 0.716, 0.142, 0.366, 0.044, card_h, rim, dish, yb));
+            d_ui = min(d_ui, ferro_tile_sdf(p, 0.298, 0.724, 0.745, 0.954, 0.044, card_h, rim, dish, yb));
+
+            // Right Column: Top-Right 2x2 keys, Right Pill Toggle, Mid-Right & Bottom-Right panels
+            d_ui = min(d_ui, ferro_tile_sdf(p, 0.736, 0.838, 0.142, 0.238, 0.028, 0.029, 0.012, 0.009, yb));
+            d_ui = min(d_ui, ferro_tile_sdf(p, 0.858, 0.958, 0.142, 0.238, 0.028, 0.029, 0.012, 0.009, yb));
+            d_ui = min(d_ui, ferro_tile_sdf(p, 0.736, 0.838, 0.258, 0.356, 0.028, 0.029, 0.012, 0.009, yb));
+            d_ui = min(d_ui, ferro_tile_sdf(p, 0.858, 0.958, 0.258, 0.356, 0.028, 0.029, 0.012, 0.009, yb));
+            // Right Toggle Switch track + left circular knob
+            d_ui = min(d_ui, ferro_tile_sdf(p, 0.748, 0.952, 0.390, 0.454, 0.066, 0.023, 0.010, 0.008, yb));
+            d_ui = min(d_ui, ferro_tile_sdf(p, 0.754, 0.846, 0.395, 0.449, 0.054, 0.034, 0.009, 0.004, yb));
+            // Mid-Right & Bottom-Right panels
+            d_ui = min(d_ui, ferro_tile_sdf(p, 0.742, 0.956, 0.478, 0.726, 0.042, card_h, rim, dish, yb));
+            d_ui = min(d_ui, ferro_tile_sdf(p, 0.742, 0.956, 0.746, 0.954, 0.042, card_h, rim, dish, yb));
+
+            d = ferro_smin(d, d_ui, 0.004);
+        }
+
+        // Smooth-union the 23-spike sculptural Rosensweig crown right into the slab & tiles!
+        let d_spikes = ferro_spikes_sdf(p, y_top, anim_t, spike_scale);
+        d = ferro_smin(d, d_spikes, 0.068);
+    }
+
+    return d;
+}
+
+fn ferro_normal(p: vec3<f32>, anim_t: f32, spike_scale: f32, bevel_scale: f32) -> vec3<f32> {
+    let e = 0.0014;
+    let k0 = vec3<f32>( 1.0, -1.0, -1.0);
+    let k1 = vec3<f32>(-1.0, -1.0,  1.0);
+    let k2 = vec3<f32>(-1.0,  1.0, -1.0);
+    let k3 = vec3<f32>( 1.0,  1.0,  1.0);
+    let n = k0 * ferro_map(p + k0 * e, anim_t, spike_scale, bevel_scale)
+          + k1 * ferro_map(p + k1 * e, anim_t, spike_scale, bevel_scale)
+          + k2 * ferro_map(p + k2 * e, anim_t, spike_scale, bevel_scale)
+          + k3 * ferro_map(p + k3 * e, anim_t, spike_scale, bevel_scale);
+    return normalize(n + vec3<f32>(1e-7, 1e-7, 1e-7));
+}
+
+// Ray-AABB intersection returning (t_enter, t_exit); miss if t_enter > t_exit
+fn ferro_intersect_aabb(ro: vec3<f32>, rd: vec3<f32>, bmin: vec3<f32>, bmax: vec3<f32>) -> vec2<f32> {
+    let inv_d = vec3<f32>(1.0) / (rd + select(vec3<f32>(0.0), vec3<f32>(1e-7), abs(rd) < vec3<f32>(1e-7)));
+    let t0 = (bmin - ro) * inv_d;
+    let t1 = (bmax - ro) * inv_d;
+    let tmin = min(t0, t1);
+    let tmax = max(t0, t1);
+    let enter = max(max(tmin.x, tmin.y), max(tmin.z, 0.0));
+    let exit = min(min(tmax.x, tmax.y), tmax.z);
+    return vec2<f32>(enter, exit);
+}
+
+// Luxury Darkroom Glass Photography Studio Rig with CRISP photographic softbox edges!
+// Sharp black-vs-white softbox edges let 6-wavelength Cauchy dispersion cleanly separate
+// cyan/blue from amber/red across the curved radial glass flutes while keeping flat tiles obsidian dark.
+fn sample_ferro_studio_env(pos: vec3<f32>, dir: vec3<f32>, light_shift: vec2<f32>, light_gain: f32) -> f32 {
+    let d = normalize(dir);
+    var lum = 0.005;
+
+    // 1. Overhead Softbox Plane at y = +2.35
+    if (d.y > 0.02) {
+        let t = (2.35 - pos.y) / d.y;
+        let hit = pos.xz + d.xz * t;
+
+        // Primary Broad Overhead-Right Softbox: feathered diagonal edge illuminates ONLY the
+        // upper-right half (Header-right, Top-Right 2x2, Right Toggle, R3), while Left/Bottom stay dark!
+        let hx = hit.x - (2.42 + light_shift.x * 0.95);
+        let hz = hit.y - (-2.38 + light_shift.y * 0.95);
+        let rx = hx * 0.85 + hz * 0.52;
+        let rz = -hx * 0.52 + hz * 0.85;
+        let sx = ferro_inv_smooth(0.75, 1.72, abs(rx));
+        let sz = ferro_inv_smooth(1.00, 1.95, abs(rz));
+        lum += 2.75 * sx * sz;
+
+        // 2. High-Zenith Rim Strip strictly at `d.y > 0.86` (avoids flat top reflection at d.y=0.71
+        //    so flat panels stay deep obsidian, while 45-deg raised bento bevels & spike tips gleam!)
+        let zenith_ring = smoothstep(0.86, 0.95, d.y);
+        lum += 1.65 * zenith_ring;
+
+        // 3. Smooth Overhead Chrome Strip (carves broad silky silver crescents on spike flanks!)
+        let zx = hit.x - (-1.45 + light_shift.x * 0.6);
+        let zz = hit.y - (-0.80 + light_shift.y * 0.6);
+        let strip1 = ferro_inv_smooth(0.16, 0.42, abs(zx * 0.72 - zz * 0.69))
+                   * ferro_inv_smooth(1.15, 1.90, abs(zx * 0.69 + zz * 0.72));
+        lum += 1.65 * strip1;
+    }
+
+    // 4. High-Contrast Dark Horizon with 3 Focused Studio Strip Lights (`-0.26 < d.y < +0.30`):
+    let horizon_band = smoothstep(-0.26, -0.05, d.y) * ferro_inv_smooth(0.06, 0.28, d.y);
+    let az = atan2(d.z, d.x);
+    let strip_left = smoothstep(0.42, 0.78, cos(az + 2.55));
+    let strip_right = smoothstep(0.44, 0.80, cos(az - 0.75));
+    let strip_front = smoothstep(0.46, 0.82, cos(az - 1.75));
+    lum += horizon_band * (0.12 + 1.35 * strip_left + 1.25 * strip_right + 1.15 * strip_front);
+
+    // 5. CRISP Low-Angle Refracted Studio Softbox Panels (`-0.60 < d.y < -0.10`):
+    //    Strictly above the `d.y ≈ -0.68` flat-top & far-wall TIR cones so neither the flat tiles
+    //    nor the top-back/right slab borders clip white, while curved radial flutes split across
+    //    sharp panel edges into vivid cyan-blue-white-amber-red Cauchy rainbows!
+    if (d.y < -0.08 && d.y > -0.64) {
+        let low_band = smoothstep(-0.60, -0.45, d.y) * ferro_inv_smooth(-0.20, -0.10, d.y);
+        let c1 = smoothstep(0.60, 0.72, cos(az - 0.32));
+        let c2 = smoothstep(0.60, 0.72, cos(az - 1.85));
+        let c3 = smoothstep(0.60, 0.72, cos(az + 2.45));
+        let c4 = smoothstep(0.62, 0.74, cos(az - 1.12));
+        let flat_cone_guard = ferro_inv_smooth(0.72, 0.84, dot(d, normalize(vec3<f32>(0.45, -0.71, -0.53))));
+        lum += low_band * flat_cone_guard * (2.55 * c1 + 2.45 * c2 + 2.55 * c3 + 2.15 * c4);
+    }
+
+    // 6. Silky Translucent Side-Wall Diffuser for Left & Front Thick Crystal Slab Walls
+    if (d.y < 0.25 && d.y > -0.86) {
+        let left_wall = ferro_inv_smooth(-0.55, -0.22, d.x) * smoothstep(-0.84, -0.46, d.y) * ferro_inv_smooth(-0.08, 0.22, d.y);
+        let front_wall = smoothstep(0.32, 0.62, d.z) * smoothstep(-0.84, -0.46, d.y) * ferro_inv_smooth(-0.08, 0.18, d.y);
+        // Subtle soft silver rim on far-wall TIR beams (gentle translucent edge, never clipped white!)
+        let back_tir_guard = ferro_inv_smooth(0.84, 0.94, dot(d, normalize(vec3<f32>(0.45, -0.71, 0.53))));
+        let right_tir_guard = ferro_inv_smooth(0.84, 0.94, dot(d, normalize(vec3<f32>(-0.45, -0.71, -0.53))));
+        let edge_calm = back_tir_guard * right_tir_guard;
+        lum += (0.92 * left_wall + 0.68 * front_wall) * (0.28 + 0.72 * edge_calm);
+    }
+
+    return lum * light_gain;
+}
+
+// Exact unpolarized dielectric Fresnel reflectance (returns 1.0 on Total Internal Reflection)
+fn ferro_fresnel(cos_i: f32, eta_i: f32, eta_t: f32) -> f32 {
+    let ci = clamp(abs(cos_i), 0.0, 1.0);
+    let sin_t2 = (eta_i / eta_t) * (eta_i / eta_t) * max(0.0, 1.0 - ci * ci);
+    if (sin_t2 >= 1.0) {
+        return 1.0;
+    }
+    let ct = sqrt(max(0.0, 1.0 - sin_t2));
+    let rs = (eta_i * ci - eta_t * ct) / max(eta_i * ci + eta_t * ct, 1e-5);
+    let rp = (eta_t * ci - eta_i * ct) / max(eta_t * ci + eta_i * ct, 1e-5);
+    return clamp(0.5 * (rs * rs + rp * rp), 0.0, 1.0);
+}
+
+// March exterior ray in air (`sdf > 0`) to first glass hit; returns t (>0) or -1.0 on miss
+fn ferro_march_outside(
+    ro: vec3<f32>,
+    rd: vec3<f32>,
+    t_start: f32,
+    t_end: f32,
+    max_steps: i32,
+    anim_t: f32,
+    spike_scale: f32,
+    bevel_scale: f32,
+) -> f32 {
+    var t = t_start;
+    for (var i = 0; i < max_steps; i = i + 1) {
+        let p = ro + rd * t;
+        let d = ferro_map(p, anim_t, spike_scale, bevel_scale);
+        if (d < 0.00055) {
+            return t;
+        }
+        t += max(d * 0.76, 0.0007);
+        if (t > t_end) {
+            break;
+        }
+    }
+    return -1.0;
+}
+
+// March interior ray inside solid glass (`sdf < 0`) to boundary exit; returns distance traveled
+fn ferro_march_inside(
+    ro: vec3<f32>,
+    rd: vec3<f32>,
+    max_dist: f32,
+    max_steps: i32,
+    anim_t: f32,
+    spike_scale: f32,
+    bevel_scale: f32,
+) -> f32 {
+    var t = 0.0032;
+    for (var i = 0; i < max_steps; i = i + 1) {
+        let p = ro + rd * t;
+        let d = -ferro_map(p, anim_t, spike_scale, bevel_scale);
+        if (d < 0.00065) {
+            return t;
+        }
+        t += max(d * 0.78, 0.0012);
+        if (t > max_dist) {
+            break;
+        }
+    }
+    return t;
+}
+
+// Trace one spectral wavelength inside the solid glass volume with up to 3 internal TIR/Fresnel bounces
+fn ferro_trace_spectral_internal(
+    p_enter: vec3<f32>,
+    n_enter: vec3<f32>,
+    rd_air: vec3<f32>,
+    ior: f32,
+    anim_t: f32,
+    spike_scale: f32,
+    bevel_scale: f32,
+    light_shift: vec2<f32>,
+    light_gain: f32,
+) -> f32 {
+    var d_in = refract(rd_air, n_enter, 1.0 / ior);
+    if (dot(d_in, d_in) < 1e-5) {
+        return 0.0;
+    }
+    d_in = normalize(d_in);
+    var pos = p_enter - n_enter * 0.0038;
+    var throughput = 1.0;
+    var acc = 0.0;
+    var total_dist = 0.0;
+
+    for (var bounce = 0; bounce < 4; bounce = bounce + 1) {
+        let seg = ferro_march_inside(pos, d_in, 2.8, 36, anim_t, spike_scale, bevel_scale);
+        pos = pos + d_in * seg;
+        total_dist += seg;
+        // Realistic crystal depth absorption (keeps tall spike cores sleek dark liquid-glass!)
+        let atten = exp(-total_dist * 0.34);
+
+        let n_out = ferro_normal(pos, anim_t, spike_scale, bevel_scale);
+        let n_in = -n_out;
+        let cos_i = clamp(dot(-d_in, n_in), 0.0, 1.0);
+        let fres = ferro_fresnel(cos_i, ior, 1.0);
+        let d_out = refract(d_in, n_in, ior);
+
+        if (dot(d_out, d_out) > 1e-5 && fres < 0.995) {
+            let exit_dir = normalize(d_out);
+            // Quick neighbor-spike optical occlusion check when exiting horizontally inside the crown
+            var occ = 1.0;
+            if (pos.y > FERRO_HY + 0.03 && exit_dir.y < 0.35) {
+                let probe = ferro_map(pos + exit_dir * 0.085, anim_t, spike_scale, bevel_scale);
+                occ = smoothstep(-0.01, 0.045, probe) * 0.75 + 0.25;
+            }
+            let env_l = sample_ferro_studio_env(pos, exit_dir, light_shift, light_gain) * occ;
+            acc += throughput * atten * (1.0 - fres) * env_l;
+            throughput *= fres;
+        } else {
+            // Pure Total Internal Reflection (TIR)
+            throughput *= 0.92;
+        }
+
+        if (throughput < 0.04) {
+            break;
+        }
+        d_in = normalize(reflect(d_in, n_in));
+        pos = pos + n_in * 0.0038;
+    }
+    return acc;
+}
+
+// Trace a single full-spectrum camera ray against the Ferrofluid Glass Bento tablet
+fn ferro_trace_ray(
+    ro: vec3<f32>,
+    rd: vec3<f32>,
+    ior_base: f32,
+    disp_strength: f32,
+    anim_t: f32,
+    spike_scale: f32,
+    bevel_scale: f32,
+    light_shift: vec2<f32>,
+    light_gain: f32,
+) -> vec3<f32> {
+    let bmin = vec3<f32>(-1.06, -0.16, -1.14);
+    let bmax = vec3<f32>( 1.06,  0.58,  1.14);
+    let hit_box = ferro_intersect_aabb(ro, rd, bmin, bmax);
+    if (hit_box.x > hit_box.y) {
+        return vec3<f32>(0.0, 0.0, 0.0);
+    }
+
+    let t_hit = ferro_march_outside(ro, rd, hit_box.x, hit_box.y, 72, anim_t, spike_scale, bevel_scale);
+    if (t_hit < 0.0) {
+        return vec3<f32>(0.0, 0.0, 0.0);
+    }
+
+    let p0 = ro + rd * t_hit;
+    let n0 = ferro_normal(p0, anim_t, spike_scale, bevel_scale);
+    let cos_v = clamp(dot(-rd, n0), 0.0, 1.0);
+    let fres0 = ferro_fresnel(cos_v, 1.0, ior_base);
+
+    // 1. Primary Specular Reflection (with 1-bounce self-reflection between neighboring spikes!)
+    let r0 = normalize(reflect(rd, n0));
+    let r_origin = p0 + n0 * 0.0032;
+    let r_box = ferro_intersect_aabb(r_origin, r0, bmin, bmax);
+    var refl_lum = sample_ferro_studio_env(p0, r0, light_shift, light_gain);
+    if (r_box.x < r_box.y && r_box.y > 0.01) {
+        let t_self = ferro_march_outside(r_origin, r0, max(r_box.x, 0.002), min(r_box.y, 1.25), 26, anim_t, spike_scale, bevel_scale);
+        if (t_self > 0.0) {
+            let pr = r_origin + r0 * t_self;
+            let nr = ferro_normal(pr, anim_t, spike_scale, bevel_scale);
+            let r1 = normalize(reflect(r0, nr));
+            let fr = ferro_fresnel(dot(-r0, nr), 1.0, ior_base);
+            let env1 = sample_ferro_studio_env(pr, r1, light_shift, light_gain);
+            refl_lum = env1 * (0.20 + 0.80 * fr);
+        }
+    }
+    let spike_height_t = smoothstep(FERRO_HY + 0.042, FERRO_HY + 0.14, p0.y);
+    let refl_col = vec3<f32>(0.96, 0.98, 1.0) * refl_lum * mix(1.0, 0.74, spike_height_t);
+
+    // 2. 6-Wavelength Continuous Spectral Cauchy Dispersion Refraction & Multi-Bounce TIR!
+    // Spikes stay sleek achromatic obsidian-chrome glass; broad radial ripple lenses bloom into rich,
+    // silky photographic cyan-blue-white-amber-red dispersion arcs; outer walls stay refined silver!
+    let r_skirt = length(vec2<f32>((p0.x - 0.012) / 0.86, (p0.z - 0.035) / 1.06));
+    let ripple_zone = smoothstep(0.24, 0.42, r_skirt) * ferro_inv_smooth(0.76, 0.96, r_skirt);
+    let ripple_boost = mix(0.55, 2.15, ripple_zone);
+    let wall_mask = smoothstep(0.86, 0.98, abs(p0.x)) + smoothstep(0.94, 1.05, abs(p0.z));
+    let wall_calm = mix(1.0, 0.48, clamp(wall_mask, 0.0, 1.0));
+    let header_calm = mix(0.15, 1.0, smoothstep(-0.98, -0.68, p0.z));
+    let local_disp = disp_strength * ripple_boost * mix(1.0, 0.12, spike_height_t) * wall_calm * header_calm;
+
+    var offsets = array<f32, 6>(1.00, 0.60, 0.20, -0.20, -0.60, -1.00);
+    var weights = array<vec3<f32>, 6>(
+        vec3<f32>(0.14, 0.02, 0.42), // violet (440nm)
+        vec3<f32>(0.02, 0.14, 0.44), // blue (480nm)
+        vec3<f32>(0.02, 0.34, 0.14), // cyan-green (520nm)
+        vec3<f32>(0.22, 0.34, 0.00), // yellow-green (565nm)
+        vec3<f32>(0.34, 0.14, 0.00), // amber-orange (605nm)
+        vec3<f32>(0.26, 0.02, 0.00)  // deep red (645nm)
+    );
+
+    var refr_col = vec3<f32>(0.0, 0.0, 0.0);
+    for (var s = 0; s < 6; s = s + 1) {
+        let ior_s = max(1.06, ior_base + local_disp * offsets[s]);
+        let lum_s = ferro_trace_spectral_internal(
+            p0,
+            n0,
+            rd,
+            ior_s,
+            anim_t,
+            spike_scale,
+            bevel_scale,
+            light_shift,
+            light_gain,
+        );
+        refr_col += weights[s] * lum_s;
+    }
+
+    // Deep obsidian-glass internal contrast inside tall spikes + crisp dielectric Fresnel reflection!
+    let spike_dark_core = mix(1.0, 0.30, spike_height_t);
+    let quartz_refr = refr_col * vec3<f32>(0.96, 0.985, 1.0) * spike_dark_core;
+    let f_blend = clamp(fres0 * 1.10 + 0.055, 0.055, 0.95);
+    return mix(quartz_refr, refl_col, f_blend);
+}
+
+fn render_ferrofluid_glass_tablet(gid: vec2<u32>, w: u32, h: u32) -> vec3<f32> {
+    let wf = f32(w);
+    let hf = f32(h);
+    let aspect = wf / hf;
+    let time = u.resolution_time_mode.z;
+    let anim_flag = u.scene_params.z;
+    let anim_t = select(0.0, time, anim_flag > 0.5);
+
+    // Calibrated telephoto studio macro camera matched to the exact 4:3 reference silhouette & tilt!
+    let px = (u.pointer_light.x - 0.5) * 2.0;
+    let py = (u.pointer_light.y - 0.5) * 2.0;
+    let light_shift = vec2<f32>(px * 0.85, py * 0.85);
+
+    let dist = 9.32;
+    let yaw = -0.710 + px * 0.12;
+    let pitch = 0.785 - py * 0.08;
+    let roll = 0.345;
+    let fov_rad = 15.03 * 3.14159265 / 180.0;
+    let tan_half = tan(fov_rad * 0.5);
+
+    let look_at = vec3<f32>(0.025, -0.055, 0.035);
+    let cam = look_at + vec3<f32>(
+        dist * cos(pitch) * sin(yaw),
+        dist * sin(pitch),
+        dist * cos(pitch) * cos(yaw),
+    );
+    let fwd = normalize(look_at - cam);
+    let right0 = normalize(cross(fwd, vec3<f32>(0.0, 1.0, 0.0)));
+    let up0 = cross(right0, fwd);
+    let cr = cos(roll);
+    let sr = sin(roll);
+    let right = right0 * cr + up0 * sr;
+    let up = up0 * cr - right0 * sr;
+
+    let ior_base = clamp(u.optics.x, 1.15, 2.25);
+    let disp_strength = clamp(u.optics.y * 0.85, 0.0, 0.16);
+    let bevel_scale = clamp(u.optics.w / 0.045, 0.45, 2.2);
+    let spike_scale = clamp(u.scene_params.x / 0.12, 0.35, 2.0);
+    let light_gain = clamp(u.scene_params.y / 1.25, 0.3, 2.5);
+
+    // Quick bounding-box pre-check at pixel center so pitch-black background skips SSAA!
+    let ndc_c = vec2<f32>(
+        ((f32(gid.x) + 0.5) / wf) * 2.0 - 1.0,
+        1.0 - ((f32(gid.y) + 0.5) / hf) * 2.0,
+    );
+    let rd_c = normalize(fwd + right * (ndc_c.x * tan_half * aspect) + up * (ndc_c.y * tan_half));
+    let bb = ferro_intersect_aabb(cam, rd_c, vec3<f32>(-1.12, -0.20, -1.20), vec3<f32>(1.12, 0.60, 1.20));
+    if (bb.x > bb.y) {
+        return vec3<f32>(0.0, 0.0, 0.0);
+    }
+
+    // 4x Rotated-Grid Supersampling when static (cinema crystal sharpness); 1x fast path when animating!
+    if (anim_flag > 0.5) {
+        return ferro_trace_ray(
+            cam,
+            rd_c,
+            ior_base,
+            disp_strength,
+            anim_t,
+            spike_scale,
+            bevel_scale,
+            light_shift,
+            light_gain,
+        );
+    }
+    var offsets = array<vec2<f32>, 4>(
+        vec2<f32>(0.125, 0.375),
+        vec2<f32>(0.625, 0.125),
+        vec2<f32>(0.375, 0.875),
+        vec2<f32>(0.875, 0.625)
+    );
+    var sum = vec3<f32>(0.0, 0.0, 0.0);
+    for (var s = 0; s < 4; s = s + 1) {
+        let uv = (vec2<f32>(f32(gid.x), f32(gid.y)) + offsets[s]) / vec2<f32>(wf, hf);
+        let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+        let rd = normalize(fwd + right * (ndc.x * tan_half * aspect) + up * (ndc.y * tan_half));
+        sum += ferro_trace_ray(
+            cam,
+            rd,
+            ior_base,
+            disp_strength,
+            anim_t,
+            spike_scale,
+            bevel_scale,
+            light_shift,
+            light_gain,
+        );
+    }
+    return sum * 0.25;
+}
+
 @compute @workgroup_size(8, 8, 1)
 fn cs_ui_ray_trace_effects(@builtin(global_invocation_id) gid: vec3<u32>) {
     let w = u32(u.resolution_time_mode.x);
@@ -154,11 +790,18 @@ fn cs_ui_ray_trace_effects(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
 
+    let mode = u32(u.resolution_time_mode.w + 0.5);
+    if (mode == 4u) {
+        let hdr = render_ferrofluid_glass_tablet(gid.xy, w, h);
+        let mapped = pow(aces_tonemap(hdr * 0.82), vec3<f32>(1.0 / 2.2));
+        textureStore(output_tex, vec2<i32>(i32(gid.x), i32(gid.y)), vec4<f32>(mapped, 1.0));
+        return;
+    }
+
     let uv = (vec2<f32>(f32(gid.x), f32(gid.y)) + vec2<f32>(0.5, 0.5)) / vec2<f32>(f32(w), f32(h));
     let aspect = u.scene_params.w;
     let p = vec2<f32>((uv.x - 0.5) * aspect, 0.5 - uv.y);
     let time = u.resolution_time_mode.z;
-    let mode = u32(u.resolution_time_mode.w + 0.5);
 
     let ior = clamp(u.optics.x, 1.05, 2.3);
     let disp = clamp(u.optics.y, 0.0, 0.14);

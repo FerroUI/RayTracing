@@ -6,6 +6,8 @@
 //! 2. **Cursor-Lit 3D UI Soft Shadows** — 12-sample stratified area-light soft shadows & glossy desk sheen
 //! 3. **Anisotropic Brushed Metallic UI** — Chrome/gold micro-grooved studio HDRI reflections
 //! 4. **Emissive Neon GI UI Glow** — Physically-based area-light bounce illumination across UI panels
+//! 5. **Ferrofluid Glass Bento** — 3D spectral ray-traced crystal glass UI tablet with Rosensweig
+//!    ferrofluid spikes, radial surface-tension ripples, and 6-wavelength Cauchy dispersion
 //!
 //! Executes on Desktop `wgpu 31` compute (with cached persistent staging readback), Browser WebGPU
 //! compute (`rt-webgpu-bridge.js`), and a matching pure-Rust CPU fallback.
@@ -24,14 +26,16 @@ pub enum UiRayTracingEffectMode {
     CursorAreaShadows = 1,
     BrushedMetallicControls = 2,
     EmissiveNeonGi = 3,
+    FerrofluidGlassTablet = 4,
 }
 
 impl UiRayTracingEffectMode {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::RefractiveGlassCards,
         Self::CursorAreaShadows,
         Self::BrushedMetallicControls,
         Self::EmissiveNeonGi,
+        Self::FerrofluidGlassTablet,
     ];
 
     pub const fn title(self) -> &'static str {
@@ -40,6 +44,7 @@ impl UiRayTracingEffectMode {
             Self::CursorAreaShadows => "3D Cursor Soft Shadows",
             Self::BrushedMetallicControls => "Brushed Chrome & Gold UI",
             Self::EmissiveNeonGi => "Emissive Neon GI UI",
+            Self::FerrofluidGlassTablet => "Ferrofluid Glass Bento",
         }
     }
 
@@ -56,6 +61,9 @@ impl UiRayTracingEffectMode {
             }
             Self::EmissiveNeonGi => {
                 "Physically-based emissive UI area lights casting GI bounce onto satin panels"
+            }
+            Self::FerrofluidGlassTablet => {
+                "3D spectral ray-traced crystal glass UI tablet with Rosensweig ferrofluid spikes & Cauchy dispersion"
             }
         }
     }
@@ -110,6 +118,35 @@ impl Default for UiEffectParams {
             gi_intensity: 1.25,
             animate_light: true,
             time: 0.0,
+        }
+    }
+}
+
+impl UiEffectParams {
+    /// Returns curated studio optical defaults tailored to the selected effect mode.
+    pub fn for_mode(mode: UiRayTracingEffectMode) -> Self {
+        match mode {
+            UiRayTracingEffectMode::FerrofluidGlassTablet => Self {
+                mode,
+                width: 768,
+                height: 576,
+                pointer_x: 0.5,
+                pointer_y: 0.5,
+                ior: 1.56,
+                dispersion: 0.09,
+                roughness: 0.03,
+                light_height: 0.55,
+                light_radius: 0.13,
+                elevation: 0.12,
+                bevel: 0.045,
+                gi_intensity: 1.25,
+                animate_light: false,
+                time: 0.0,
+            },
+            _ => Self {
+                mode,
+                ..Self::default()
+            },
         }
     }
 }
@@ -202,6 +239,11 @@ pub struct UiRayTracingEffectsEngine {
     gpu: Option<NativeUiEffectGpu>,
     #[cfg(target_os = "emscripten")]
     browser_has_frame: bool,
+    #[cfg(target_os = "emscripten")]
+    browser_in_flight: bool,
+    #[cfg(target_os = "emscripten")]
+    last_dispatched_key: Option<[u8; 64]>,
+    last_rendered_key: Option<[u8; 64]>,
 }
 
 impl Default for UiRayTracingEffectsEngine {
@@ -223,7 +265,44 @@ impl UiRayTracingEffectsEngine {
             gpu,
             #[cfg(target_os = "emscripten")]
             browser_has_frame: false,
+            #[cfg(target_os = "emscripten")]
+            browser_in_flight: false,
+            #[cfg(target_os = "emscripten")]
+            last_dispatched_key: None,
+            last_rendered_key: None,
         }
+    }
+
+    /// Computes a deterministic 64-byte uniform cache key (zeroing `time` for static modes).
+    fn static_uniform_key(params: &UiEffectParams) -> [u8; 64] {
+        let w = params.width.clamp(128, 1280);
+        let h = params.height.clamp(80, 960);
+        let mut norm = *params;
+        if norm.mode == UiRayTracingEffectMode::FerrofluidGlassTablet && !norm.animate_light {
+            norm.time = 0.0;
+        }
+        let u = UiRtUniforms::from_params(&norm, w, h);
+        let mut key = [0u8; 64];
+        key.copy_from_slice(bytemuck::bytes_of(&u));
+        key
+    }
+
+    /// Returns `true` when the active optical shader needs another render/poll tick.
+    pub fn needs_tick(&self, params: &UiEffectParams) -> bool {
+        if params.animate_light || params.mode != UiRayTracingEffectMode::FerrofluidGlassTablet {
+            return true;
+        }
+        let key = Self::static_uniform_key(params);
+        #[cfg(target_os = "emscripten")]
+        {
+            if !browser_ui_fx::is_ready() {
+                return true;
+            }
+            if self.browser_in_flight || !self.browser_has_frame {
+                return true;
+            }
+        }
+        self.last_rendered_key != Some(key)
     }
 
     #[cfg(not(target_os = "emscripten"))]
@@ -275,10 +354,22 @@ impl UiRayTracingEffectsEngine {
                 },
             ],
         });
+        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("UI RT Effects WGSL"),
             source: wgpu::ShaderSource::Wgsl(UI_RT_EFFECTS_WGSL.into()),
         });
+        if let Some(err) = pollster::block_on(scope.pop()) {
+            let info = pollster::block_on(module.get_compilation_info());
+            for msg in &info.messages {
+                eprintln!(
+                    "WGSL {:?} at {:?}: {}",
+                    msg.message_type, msg.location, msg.message
+                );
+            }
+            eprintln!("WGSL validation error: {err}");
+            return None;
+        }
         let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("UI RT Effects Layout"),
             bind_group_layouts: &[Some(&bgl)],
@@ -322,29 +413,39 @@ impl UiRayTracingEffectsEngine {
         params: &UiEffectParams,
     ) -> Result<(Vec<u8>, UiEffectTelemetry), String> {
         let w = params.width.clamp(128, 1280);
-        let h = params.height.clamp(80, 800);
+        let h = params.height.clamp(80, 960);
+        let key = Self::static_uniform_key(params);
 
         #[cfg(not(target_os = "emscripten"))]
         {
-            if let Some(gpu) = self.gpu.as_mut() {
-                return Self::render_native_gpu(gpu, params, w, h);
+            let res = if let Some(gpu) = self.gpu.as_mut() {
+                Self::render_native_gpu(gpu, params, w, h)
+            } else {
+                Ok(render_cpu_ui_effects(params, w.min(320), h.min(200)))
+            };
+            if res.is_ok() {
+                self.last_rendered_key = Some(key);
             }
-            Ok(render_cpu_ui_effects(params, w.min(320), h.min(200)))
+            res
         }
 
         #[cfg(target_os = "emscripten")]
         {
+            let is_static_hero = params.mode == UiRayTracingEffectMode::FerrofluidGlassTablet
+                && !params.animate_light;
             if browser_ui_fx::is_ready() {
                 let uniforms = UiRtUniforms::from_params(params, w, h);
                 let taken = browser_ui_fx::take_frame();
-                let _ = browser_ui_fx::dispatch(bytemuck::bytes_of(&uniforms), w, h);
+                let mut completed = None;
                 if !taken.is_null() && !taken.is_undefined() {
                     let arr = js_sys::Uint8Array::new(&taken);
                     let mut pixels = vec![0u8; arr.length() as usize];
                     arr.copy_to(&mut pixels);
                     if pixels.len() == (w as usize) * (h as usize) * 4 {
                         self.browser_has_frame = true;
-                        return Ok((
+                        self.browser_in_flight = false;
+                        self.last_rendered_key = self.last_dispatched_key;
+                        completed = Some((
                             pixels,
                             UiEffectTelemetry {
                                 width: w,
@@ -355,11 +456,23 @@ impl UiRayTracingEffectsEngine {
                         ));
                     }
                 }
-                if self.browser_has_frame {
+                let should_dispatch = if is_static_hero {
+                    self.last_dispatched_key != Some(key)
+                } else {
+                    true
+                };
+                if should_dispatch && browser_ui_fx::dispatch(bytemuck::bytes_of(&uniforms), w, h) {
+                    self.last_dispatched_key = Some(key);
+                    self.browser_in_flight = true;
+                }
+                if let Some(frame) = completed {
+                    return Ok(frame);
+                }
+                if self.browser_has_frame || self.browser_in_flight {
                     return Err("ui_fx_pending".to_owned());
                 }
             }
-            Ok(render_cpu_ui_effects(params, w.min(240), h.min(150)))
+            Ok(render_cpu_ui_effects(params, w.min(240), h.min(180)))
         }
     }
 
@@ -559,6 +672,14 @@ fn render_cpu_ui_effects(params: &UiEffectParams, w: u32, h: u32) -> (Vec<u8>, U
                             g = 0.17 + 0.22 * light;
                             b = 0.20 + 0.25 * light;
                         }
+                        UiRayTracingEffectMode::FerrofluidGlassTablet => {
+                            let rad = ((px * 1.15).hypot(py * 1.15)).max(0.01);
+                            let petals = (px.atan2(py) * 18.0).cos() * (-rad * 2.5).exp();
+                            let rim = 0.35 + 0.45 * petals.abs();
+                            r = rim + 0.18 * petals.max(0.0);
+                            g = rim * 0.96 + 0.08 * light;
+                            b = rim + 0.22 * (-petals).max(0.0);
+                        }
                     }
                 }
             }
@@ -586,13 +707,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn all_four_ui_rt_effect_modes_render_valid_pixels() {
+    fn all_five_ui_rt_effect_modes_render_valid_pixels() {
         let mut engine = UiRayTracingEffectsEngine::new();
         for mode in UiRayTracingEffectMode::ALL {
             let params = UiEffectParams {
                 mode,
                 width: 160,
-                height: 100,
+                height: 120,
+                animate_light: false,
+                pointer_x: 0.5,
+                pointer_y: 0.5,
                 ..Default::default()
             };
             let (rgba, report) = engine.render(&params).expect("render ui rt effect");
@@ -603,7 +727,7 @@ mod tests {
                 .iter()
                 .filter(|px| px[0] > 10 || px[1] > 10 || px[2] > 10)
                 .count();
-            assert!(lit > 100, "{:?} produced too few lit pixels", mode);
+            assert!(lit > 100, "{:?} produced too few lit pixels ({lit})", mode);
         }
     }
 }
