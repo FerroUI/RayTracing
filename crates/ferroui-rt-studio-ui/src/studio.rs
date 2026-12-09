@@ -2661,27 +2661,27 @@ impl RayTracingStudio {
                 {
                     let _sync = CellBoolGuard::enter(&self.syncing_controls);
                     self.uifx_anim_cb.set_is_checked(Some(p.animate_light));
-                    self.uifx_ior_sl.set_value(p.ior as f64);
+                    self.uifx_ior_sl.set_range_value(p.ior as f64);
                     self.uifx_ior_lbl.set_text(Some(&format!("{:.2}", p.ior)));
-                    self.uifx_disp_sl.set_value(p.dispersion as f64);
+                    self.uifx_disp_sl.set_range_value(p.dispersion as f64);
                     self.uifx_disp_lbl
                         .set_text(Some(&format!("{:.2}", p.dispersion)));
-                    self.uifx_rough_sl.set_value(p.roughness as f64);
+                    self.uifx_rough_sl.set_range_value(p.roughness as f64);
                     self.uifx_rough_lbl
                         .set_text(Some(&format!("{:.2}", p.roughness)));
-                    self.uifx_lz_sl.set_value(p.light_height as f64);
+                    self.uifx_lz_sl.set_range_value(p.light_height as f64);
                     self.uifx_lz_lbl
                         .set_text(Some(&format!("{:.2}", p.light_height)));
-                    self.uifx_lrad_sl.set_value(p.light_radius as f64);
+                    self.uifx_lrad_sl.set_range_value(p.light_radius as f64);
                     self.uifx_lrad_lbl
                         .set_text(Some(&format!("{:.2}", p.light_radius)));
-                    self.uifx_elev_sl.set_value(p.elevation as f64);
+                    self.uifx_elev_sl.set_range_value(p.elevation as f64);
                     self.uifx_elev_lbl
                         .set_text(Some(&format!("{:.2}", p.elevation)));
-                    self.uifx_bevel_sl.set_value(p.bevel as f64);
+                    self.uifx_bevel_sl.set_range_value(p.bevel as f64);
                     self.uifx_bevel_lbl
                         .set_text(Some(&format!("{:.2}", p.bevel)));
-                    self.uifx_gi_sl.set_value(p.gi_intensity as f64);
+                    self.uifx_gi_sl.set_range_value(p.gi_intensity as f64);
                     self.uifx_gi_lbl
                         .set_text(Some(&format!("{:.2}", p.gi_intensity)));
                 }
