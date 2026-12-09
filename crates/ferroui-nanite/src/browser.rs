@@ -14,6 +14,12 @@ extern "C" {
     #[wasm_bindgen(js_name = progpuNaniteReady)]
     pub fn is_ready() -> bool;
 
+    #[wasm_bindgen(js_name = progpuNaniteFailed)]
+    pub fn is_failed() -> bool;
+
+    #[wasm_bindgen(js_name = progpuNanitePending)]
+    pub fn is_pending() -> bool;
+
     #[wasm_bindgen(js_name = progpuNaniteUploadScene)]
     pub fn upload_scene(
         instances: &[u8],
@@ -26,11 +32,11 @@ extern "C" {
     #[wasm_bindgen(js_name = progpuNaniteDispatch)]
     pub fn dispatch(uniforms: &[u8], width: u32, height: u32) -> bool;
 
-    #[wasm_bindgen(js_name = progpuNaniteTakeFrame)]
-    pub fn take_frame() -> JsValue;
+    #[wasm_bindgen(js_name = progpuNaniteTakeFrameInto)]
+    pub fn take_frame_into(dst: &mut [u8]) -> u32;
 
-    #[wasm_bindgen(js_name = progpuNaniteReadCounters)]
-    pub fn read_counters() -> JsValue;
+    #[wasm_bindgen(js_name = progpuNaniteReadCountersInto)]
+    pub fn read_counters_into(dst: &mut [u8]) -> u32;
 
     #[wasm_bindgen(js_name = progpuNaniteLastMs)]
     pub fn last_ms() -> f64;

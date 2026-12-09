@@ -80,20 +80,15 @@ fn fs_mesh(in: MeshVsOut, @builtin(front_facing) is_front: bool) -> @location(0)
     let has_bump_tex = (flags & 2u) != 0u;
     let has_ke_tex = (flags & 4u) != 0u;
 
-    let uv_kd = in.uv * mat.uv_kd_os.zw + mat.uv_kd_os.xy;
-    let uv_bump = in.uv * mat.uv_bump_os.zw + mat.uv_bump_os.xy;
-
-    let sampled_kd = textureSample(tex_kd, tex_sampler, uv_kd);
-    let sampled_bump = textureSample(tex_bump, tex_sampler, uv_bump);
-    let sampled_ke = textureSample(tex_emissive, tex_sampler, uv_kd);
-
     var n = normalize(in.world_n);
     if (!is_front) {
         n = -n;
     }
 
-    // Apply tangent-space normal map (`norm` / `map_Bump`)
+    // Uniform-guarded tangent-space normal map (`norm` / `map_Bump`): skips texture fetch when unused!
     if (has_bump_tex) {
+        let uv_bump = in.uv * mat.uv_bump_os.zw + mat.uv_bump_os.xy;
+        let sampled_bump = textureSample(tex_bump, tex_sampler, uv_bump);
         let t_raw = in.tangent.xyz;
         let t = normalize(t_raw - n * dot(n, t_raw));
         let b = cross(n, t) * in.tangent.w;
@@ -118,6 +113,13 @@ fn fs_mesh(in: MeshVsOut, @builtin(front_facing) is_front: bool) -> @location(0)
         let ndl = 0.45 + 0.55 * max(dot(n, normalize(frame.sun_dir_mode.xyz)), 0.0);
         return vec4<f32>(col * ndl, 1.0);
     }
+
+    var sampled_kd = vec4<f32>(1.0);
+    if (has_kd_tex) {
+        let uv_kd = in.uv * mat.uv_kd_os.zw + mat.uv_kd_os.xy;
+        sampled_kd = textureSample(tex_kd, tex_sampler, uv_kd);
+    }
+
     if (mode == 4u) {
         // Vertex Colors & Albedo Map view
         var vc = in.vtx_color.rgb;
@@ -150,7 +152,8 @@ fn fs_mesh(in: MeshVsOut, @builtin(front_facing) is_front: bool) -> @location(0)
     let ndv = max(dot(n, view_dir), 0.02);
 
     // Base F0 from IOR (for dielectric) mixed with albedo (for metallic)
-    let f0_dielectric = pow((ior - 1.0) / (ior + 1.0), 2.0);
+    let f0_r = (ior - 1.0) / (ior + 1.0);
+    let f0_dielectric = f0_r * f0_r;
     let f0 = mix(vec3<f32>(max(f0_dielectric, 0.04)), albedo, metallic);
 
     // Key sun GGX direct lighting
@@ -163,13 +166,16 @@ fn fs_mesh(in: MeshVsOut, @builtin(front_facing) is_front: bool) -> @location(0)
     let a2 = a * a;
     let denom = ndh * ndh * (a2 - 1.0) + 1.0;
     let d_ggx = a2 / max(3.14159265 * denom * denom, 1e-5);
-    let fresnel = f0 + (1.0 - f0) * pow(1.0 - vdh, 5.0);
+    let om_vdh = 1.0 - vdh;
+    let om_vdh2 = om_vdh * om_vdh;
+    let om_vdh5 = om_vdh2 * om_vdh2 * om_vdh;
+    let fresnel = f0 + (1.0 - f0) * om_vdh5;
     let k = (rough + 1.0) * (rough + 1.0) * 0.125;
     let g_v = ndv / (ndv * (1.0 - k) + k);
     let g_l = ndl / (ndl * (1.0 - k) + k);
     let spec = (d_ggx * fresnel * g_v * g_l) / max(4.0 * ndv * ndl, 0.05);
     let kd_weight = (vec3<f32>(1.0) - fresnel) * (1.0 - metallic);
-    let diff = kd_weight * albedo / 3.14159265;
+    let diff = kd_weight * albedo * 0.318309886;
 
     // Optional Clearcoat lobe (`Pc` / `Pcr`)
     var cc_spec = vec3<f32>(0.0);
@@ -178,7 +184,7 @@ fn fs_mesh(in: MeshVsOut, @builtin(front_facing) is_front: bool) -> @location(0)
         let ca2 = ca * ca;
         let cden = ndh * ndh * (ca2 - 1.0) + 1.0;
         let d_cc = ca2 / max(3.14159265 * cden * cden, 1e-5);
-        let f_cc = 0.04 + 0.96 * pow(1.0 - vdh, 5.0);
+        let f_cc = 0.04 + 0.96 * om_vdh5;
         cc_spec = vec3<f32>(d_cc * f_cc * clearcoat * 0.35);
     }
 
@@ -196,14 +202,20 @@ fn fs_mesh(in: MeshVsOut, @builtin(front_facing) is_front: bool) -> @location(0)
         mix(vec3<f32>(0.42, 0.52, 0.66), vec3<f32>(0.88, 0.93, 1.00), pow(clamp(env_t, 0.0, 1.0), 1.6)),
         clamp(env_t * 1.4, 0.0, 1.0),
     );
-    let f_view = f0 + (max(vec3<f32>(1.0 - rough), f0) - f0) * pow(1.0 - ndv, 5.0);
+    let om_ndv = 1.0 - ndv;
+    let om_ndv2 = om_ndv * om_ndv;
+    let om_ndv3 = om_ndv2 * om_ndv;
+    let om_ndv4 = om_ndv2 * om_ndv2;
+    let om_ndv5 = om_ndv4 * om_ndv;
+    let f_view = f0 + (max(vec3<f32>(1.0 - rough), f0) - f0) * om_ndv5;
     let hemi = mix(vec3<f32>(0.16, 0.15, 0.14), vec3<f32>(0.34, 0.44, 0.60), n.y * 0.5 + 0.5);
-    let sheen_term = vec3<f32>(sheen * pow(1.0 - ndv, 3.0) * 0.45);
+    let sheen_term = vec3<f32>(sheen * om_ndv3 * 0.45);
     let ibl = albedo * hemi * (1.0 - metallic * 0.65) * 0.55 + env_col * f_view * (1.15 - rough * 0.55) + sheen_term;
 
     var emissive = mat.emissive_ior.rgb;
     if (has_ke_tex) {
-        emissive = emissive * sampled_ke.rgb;
+        let uv_kd = in.uv * mat.uv_kd_os.zw + mat.uv_kd_os.xy;
+        emissive = emissive * textureSample(tex_emissive, tex_sampler, uv_kd).rgb;
     }
 
     var hdr = (direct + fill_light + ibl + emissive) * frame.camera_pos.w;
@@ -211,7 +223,7 @@ fn fs_mesh(in: MeshVsOut, @builtin(front_facing) is_front: bool) -> @location(0)
     // Glass / refractive dielectric visual fidelity (`illum 4/6/7/9` or `d < 0.92`)
     let is_glass = (illum == 4u || illum == 6u || illum == 7u || illum == 9u || alpha < 0.92);
     if (is_glass) {
-        let fres_g = clamp(f0_dielectric + (1.0 - f0_dielectric) * pow(1.0 - ndv, 4.0), 0.08, 0.96);
+        let fres_g = clamp(f0_dielectric + (1.0 - f0_dielectric) * om_ndv4, 0.08, 0.96);
         let glass_tint = mat.tf_illum.rgb * albedo;
         let refract_col = mix(glass_tint * 0.55, env_col * 1.45 + spec * key_col * ndl, fres_g);
         hdr = refract_col * frame.camera_pos.w + emissive;

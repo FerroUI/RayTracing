@@ -396,7 +396,6 @@ mod native_gpu {
         depth_tex: wgpu::Texture,
         depth_view: wgpu::TextureView,
         staging: wgpu::Buffer,
-        scratch: Vec<u8>,
     }
 
     pub struct NativeObjWgpu {
@@ -1070,18 +1069,18 @@ mod native_gpu {
                 depth_tex,
                 depth_view,
                 staging,
-                scratch: vec![0u8; (width as usize) * (height as usize) * 4],
             });
         }
 
-        pub fn render(
+        pub fn render_into(
             &mut self,
             scene: &ObjScene,
             camera: &ObjCamera,
             config: &ObjRenderConfig,
             w: u32,
             h: u32,
-        ) -> Result<Vec<u8>, String> {
+            out: &mut Vec<u8>,
+        ) -> Result<(), String> {
             self.ensure_target(w, h);
             if config.mode == ObjRenderMode::WireframeOverlay {
                 self.ensure_wireframe(scene);
@@ -1129,20 +1128,14 @@ mod native_gpu {
 
                 pass.set_bind_group(0, &self.bg_frame, &[]);
 
-                // 1. Studio Grid Floor
-                if config.show_studio_floor {
-                    pass.set_pipeline(&self.pipe_floor);
-                    pass.draw(0..6, 0..1);
-                }
-
-                // 2 & 3. Merged Single VB + Single IB Material-Batched Draw Passes
+                // 1. Opaque Mesh Batches FIRST (populates Reverse-Z depth so hardware Early-Z culls covered floor!)
+                let has_mesh = self.merged_vbuf.is_some() && self.merged_ibuf.is_some();
                 if let (Some(vbuf), Some(ibuf)) =
                     (self.merged_vbuf.as_ref(), self.merged_ibuf.as_ref())
                 {
                     pass.set_vertex_buffer(0, vbuf.slice(..));
                     pass.set_index_buffer(ibuf.slice(..), wgpu::IndexFormat::Uint32);
 
-                    // Opaque batches
                     pass.set_pipeline(&self.pipe_opaque);
                     for batch in &self.batches {
                         if !batch.transparent {
@@ -1158,12 +1151,29 @@ mod native_gpu {
                             );
                         }
                     }
+                }
 
-                    // Transparent / glass batches
+                // 2. Studio Grid Floor SECOND (opaque; Early-Z rejects pixels behind opaque meshes, writes depth before glass!)
+                if config.show_studio_floor {
+                    pass.set_pipeline(&self.pipe_floor);
+                    pass.draw(0..6, 0..1);
+                }
+
+                // 3. Transparent / Glass Batches THIRD (alpha-blended over opaque mesh + floor)
+                if has_mesh {
                     let mut bound_trans = false;
                     for batch in &self.batches {
                         if batch.transparent {
                             if !bound_trans {
+                                if let (Some(vbuf), Some(ibuf)) =
+                                    (self.merged_vbuf.as_ref(), self.merged_ibuf.as_ref())
+                                {
+                                    pass.set_vertex_buffer(0, vbuf.slice(..));
+                                    pass.set_index_buffer(
+                                        ibuf.slice(..),
+                                        wgpu::IndexFormat::Uint32,
+                                    );
+                                }
                                 pass.set_pipeline(&self.pipe_transparent);
                                 bound_trans = true;
                             }
@@ -1243,20 +1253,19 @@ mod native_gpu {
                     .map_err(|e| format!("obj wgpu mapped range failed: {e:?}"))?;
                 let row_bytes = (w * 4) as usize;
                 let stride = target.padded_row as usize;
+                out.resize(row_bytes * (h as usize), 0);
                 if stride == row_bytes {
-                    target
-                        .scratch
-                        .copy_from_slice(&data[..row_bytes * (h as usize)]);
+                    out.copy_from_slice(&data[..row_bytes * (h as usize)]);
                 } else {
                     for y in 0..(h as usize) {
                         let src = &data[y * stride..y * stride + row_bytes];
-                        let dst = &mut target.scratch[y * row_bytes..(y + 1) * row_bytes];
+                        let dst = &mut out[y * row_bytes..(y + 1) * row_bytes];
                         dst.copy_from_slice(src);
                     }
                 }
             }
             target.staging.unmap();
-            Ok(target.scratch.clone())
+            Ok(())
         }
     }
 }
@@ -1379,18 +1388,31 @@ impl ObjWgpuRenderer {
         ok
     }
 
+    /// Render into a newly allocated buffer (convenience wrapper over [`Self::render_into`]).
     pub fn render(
         &mut self,
         camera: &ObjCamera,
         config: &ObjRenderConfig,
     ) -> Result<(Vec<u8>, ObjRenderTelemetry), String> {
+        let mut rgba = Vec::new();
+        let tel = self.render_into(camera, config, &mut rgba)?;
+        Ok((rgba, tel))
+    }
+
+    /// Zero-allocation render path writing packed `RGBA8` pixels directly into `out`.
+    pub fn render_into(
+        &mut self,
+        camera: &ObjCamera,
+        config: &ObjRenderConfig,
+        out: &mut Vec<u8>,
+    ) -> Result<ObjRenderTelemetry, String> {
         let w = config.width.clamp(128, 1920);
         let h = config.height.clamp(80, 1200);
         let t0 = Instant::now();
 
         #[cfg(not(target_os = "emscripten"))]
         if let Some(gpu) = self.gpu.as_mut() {
-            let rgba = gpu.render(&self.scene, camera, config, w, h)?;
+            gpu.render_into(&self.scene, camera, config, w, h, out)?;
             let label = gpu.backend_label.clone();
             let ms = t0.elapsed().as_secs_f64() * 1000.0;
             self.smoothed_ms = if self.smoothed_ms <= 0.0 {
@@ -1399,7 +1421,7 @@ impl ObjWgpuRenderer {
                 self.smoothed_ms * 0.8 + ms * 0.2
             };
             let tel = self.make_telemetry(w, h, ms, label);
-            return Ok((rgba, tel));
+            return Ok(tel);
         }
 
         // Hardware Browser WebGPU 4× MSAA PBR path (60–120 FPS even for 1.5M+ tri OBJ files!)
@@ -1421,8 +1443,10 @@ impl ObjWgpuRenderer {
                     }
                 }
 
-                // Harvest any completed async GPU frame first
-                let taken = crate::browser::take_frame();
+                // Harvest any completed async GPU frame directly into `out` (zero allocation!)
+                let byte_len = (w as usize) * (h as usize) * 4;
+                out.resize(byte_len, 0);
+                let copied = crate::browser::take_frame_into(out) as usize;
                 let key = (*camera, *config, w, h);
                 let dirty = self.browser_last_key.as_ref() != Some(&key);
 
@@ -1442,26 +1466,21 @@ impl ObjWgpuRenderer {
                     }
                 }
 
-                if !taken.is_null() && !taken.is_undefined() {
-                    let arr = js_sys::Uint8Array::new(&taken);
-                    let mut pixels = vec![0u8; arr.length() as usize];
-                    arr.copy_to(&mut pixels);
-                    if pixels.len() == (w as usize) * (h as usize) * 4 {
-                        self.browser_has_frame = true;
-                        if !dirty {
-                            self.browser_in_flight = false;
-                        }
-                        let ms = crate::browser::last_ms().max(0.1);
-                        self.smoothed_ms = if self.smoothed_ms <= 0.0 {
-                            ms
-                        } else {
-                            self.smoothed_ms * 0.8 + ms * 0.2
-                        };
-                        let adapter = crate::browser::adapter_name();
-                        let label = format!("Browser WebGPU OBJ PBR ({adapter})");
-                        let tel = self.make_telemetry(w, h, ms, label);
-                        return Ok((pixels, tel));
+                if copied == byte_len {
+                    self.browser_has_frame = true;
+                    if !dirty {
+                        self.browser_in_flight = false;
                     }
+                    let ms = crate::browser::last_ms().max(0.1);
+                    self.smoothed_ms = if self.smoothed_ms <= 0.0 {
+                        ms
+                    } else {
+                        self.smoothed_ms * 0.8 + ms * 0.2
+                    };
+                    let adapter = crate::browser::adapter_name();
+                    let label = format!("Browser WebGPU OBJ PBR ({adapter})");
+                    let tel = self.make_telemetry(w, h, ms, label);
+                    return Ok(tel);
                 }
 
                 return Err("obj_webgpu_pending".to_owned());
@@ -1471,7 +1490,7 @@ impl ObjWgpuRenderer {
         // Fast Software PBR Rasterizer Fallback (headless without GPU or browsers without WebGPU)
         let cw = w.min(512);
         let ch = h.min(320);
-        let rgba = render_obj_cpu_fallback(&self.scene, camera, config, cw, ch);
+        *out = render_obj_cpu_fallback(&self.scene, camera, config, cw, ch);
         let ms = t0.elapsed().as_secs_f64() * 1000.0;
         self.smoothed_ms = if self.smoothed_ms <= 0.0 {
             ms
@@ -1479,7 +1498,7 @@ impl ObjWgpuRenderer {
             self.smoothed_ms * 0.8 + ms * 0.2
         };
         let tel = self.make_telemetry(cw, ch, ms, "OBJ Software PBR Rasterizer".to_owned());
-        Ok((rgba, tel))
+        Ok(tel)
     }
 
     fn make_telemetry(&self, w: u32, h: u32, ms: f64, backend_label: String) -> ObjRenderTelemetry {

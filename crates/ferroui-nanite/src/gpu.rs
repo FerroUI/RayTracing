@@ -60,7 +60,6 @@ struct TargetGpuResources {
     output_tex: wgpu::Texture,
     output_view: wgpu::TextureView,
     staging_rgba: wgpu::Buffer,
-    scratch_rgba: Vec<u8>,
 }
 
 /// Persistent GPU device, pipelines, scene buffers, and render targets for Native `wgpu 31` Nanite.
@@ -673,7 +672,6 @@ impl NativeNaniteGpu {
             output_tex,
             output_view,
             staging_rgba,
-            scratch_rgba: vec![0u8; (width as usize) * (height as usize) * 4],
         });
         self.has_valid_hiz = false;
         self.rebuild_bind_groups();
@@ -842,11 +840,12 @@ impl NativeNaniteGpu {
         }));
     }
 
-    /// Execute the full 10-pass GPU-driven Nanite frame in ONE submission and read back RGBA + telemetry counters.
-    pub fn render_frame(
+    /// Execute the full 10-pass GPU-driven Nanite frame in ONE submission and write RGBA directly into `out`.
+    pub fn render_frame_into(
         &mut self,
         uniforms: &NaniteFrameUniforms,
-    ) -> Result<(Vec<u8>, NaniteGpuCounters), String> {
+        out: &mut Vec<u8>,
+    ) -> Result<NaniteGpuCounters, String> {
         let instance_count = self
             .scene_gpu
             .as_ref()
@@ -1028,14 +1027,13 @@ impl NativeNaniteGpu {
                 .map_err(|e| format!("nanite rgba mapped range failed: {e:?}"))?;
             let row_bytes = (w * 4) as usize;
             let stride = target.padded_row as usize;
+            out.resize(row_bytes * (h as usize), 0);
             if stride == row_bytes {
-                target
-                    .scratch_rgba
-                    .copy_from_slice(&data[..row_bytes * (h as usize)]);
+                out.copy_from_slice(&data[..row_bytes * (h as usize)]);
             } else {
                 for y in 0..(h as usize) {
                     let src = &data[y * stride..y * stride + row_bytes];
-                    let dst = &mut target.scratch_rgba[y * row_bytes..(y + 1) * row_bytes];
+                    let dst = &mut out[y * row_bytes..(y + 1) * row_bytes];
                     dst.copy_from_slice(src);
                 }
             }
@@ -1043,6 +1041,16 @@ impl NativeNaniteGpu {
         target.staging_rgba.unmap();
         self.has_valid_hiz = true;
 
-        Ok((target.scratch_rgba.clone(), counters))
+        Ok(counters)
+    }
+
+    /// Execute one GPU frame into a newly allocated buffer (convenience wrapper).
+    pub fn render_frame(
+        &mut self,
+        uniforms: &NaniteFrameUniforms,
+    ) -> Result<(Vec<u8>, NaniteGpuCounters), String> {
+        let mut out = Vec::new();
+        let counters = self.render_frame_into(uniforms, &mut out)?;
+        Ok((out, counters))
     }
 }

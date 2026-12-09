@@ -55,6 +55,12 @@ pub struct NaniteEngine {
     browser_scene_uploaded: bool,
     #[cfg(target_os = "emscripten")]
     browser_has_frame: bool,
+    #[cfg(target_os = "emscripten")]
+    browser_in_flight: bool,
+    #[cfg(target_os = "emscripten")]
+    browser_last_key: Option<(NaniteCamera, NaniteRenderConfig, u32, u32)>,
+    #[cfg(target_os = "emscripten")]
+    browser_rendered_key: Option<(NaniteCamera, NaniteRenderConfig, u32, u32)>,
     prev_view_proj: [[f32; 4]; 4],
     frozen_cull_camera: Option<NaniteCamera>,
     frame_counter: u32,
@@ -119,6 +125,12 @@ impl NaniteEngine {
             browser_scene_uploaded: false,
             #[cfg(target_os = "emscripten")]
             browser_has_frame: false,
+            #[cfg(target_os = "emscripten")]
+            browser_in_flight: false,
+            #[cfg(target_os = "emscripten")]
+            browser_last_key: None,
+            #[cfg(target_os = "emscripten")]
+            browser_rendered_key: None,
             prev_view_proj: default_vp,
             frozen_cull_camera: None,
             frame_counter: 0,
@@ -182,6 +194,9 @@ impl NaniteEngine {
         {
             self.browser_scene_uploaded = false;
             self.browser_has_frame = false;
+            self.browser_in_flight = false;
+            self.browser_last_key = None;
+            self.browser_rendered_key = None;
         }
 
         self.last_telemetry.total_virtual_triangles = self.scene.total_virtual_triangles;
@@ -285,12 +300,53 @@ impl NaniteEngine {
         self.last_telemetry = telemetry.clone();
     }
 
-    /// Render one real-time frame of the virtualized Nanite scene, returning `(rgba8_pixels, telemetry)`.
+    /// True when Browser WebGPU is still initializing, uploading the scene, awaiting an
+    /// in-flight async readback frame, or when camera/config changed since the last rendered frame.
+    pub fn needs_tick(&self, camera: &NaniteCamera, config: &NaniteRenderConfig) -> bool {
+        #[cfg(target_os = "emscripten")]
+        {
+            if browser::is_failed() {
+                return false;
+            }
+            if !browser::is_ready()
+                || !self.browser_scene_uploaded
+                || self.browser_in_flight
+                || !self.browser_has_frame
+                || browser::is_pending()
+            {
+                return true;
+            }
+            let w = config.width.clamp(128, 1920);
+            let h = config.height.clamp(80, 1200);
+            let mut norm_cfg = *config;
+            norm_cfg.time = 0.0;
+            self.browser_rendered_key != Some((*camera, norm_cfg, w, h))
+        }
+        #[cfg(not(target_os = "emscripten"))]
+        {
+            let _ = (camera, config);
+            false
+        }
+    }
+
+    /// Render one real-time frame into a newly allocated buffer (convenience wrapper over [`Self::render_into`]).
     pub fn render(
         &mut self,
         camera: &NaniteCamera,
         config: &NaniteRenderConfig,
     ) -> Result<(Vec<u8>, NaniteTelemetry), String> {
+        let mut pixels = Vec::new();
+        let telemetry = self.render_into(camera, config, &mut pixels)?;
+        Ok((pixels, telemetry))
+    }
+
+    /// Zero-allocation render path writing packed `RGBA8` pixels directly into `out`.
+    pub fn render_into(
+        &mut self,
+        camera: &NaniteCamera,
+        config: &NaniteRenderConfig,
+        out: &mut Vec<u8>,
+    ) -> Result<NaniteTelemetry, String> {
         let w = config.width.clamp(128, 1920);
         let h = config.height.clamp(80, 1200);
 
@@ -310,7 +366,11 @@ impl NaniteEngine {
                 };
                 let (uniforms, _) =
                     self.build_uniforms(camera, config, w, h, hiz_dims, has_valid_hiz);
-                let (pixels, c) = self.gpu.as_mut().expect("gpu").render_frame(&uniforms)?;
+                let c = self
+                    .gpu
+                    .as_mut()
+                    .expect("gpu")
+                    .render_frame_into(&uniforms, out)?;
                 let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
                 let mut telemetry = NaniteTelemetry {
                     width: w,
@@ -334,7 +394,7 @@ impl NaniteEngine {
                     adapter_name,
                 };
                 self.update_perf_metrics(&mut telemetry, elapsed_ms);
-                return Ok((pixels, telemetry));
+                return Ok(telemetry);
             }
 
             let start = Instant::now();
@@ -343,9 +403,10 @@ impl NaniteEngine {
             let (_, cull_cam) = self.build_uniforms(camera, config, cw, ch, (0, 0, 0), false);
             let (pixels, mut telemetry) =
                 cpu_fallback::render_cpu_nanite(&self.scene, camera, &cull_cam, config, cw, ch);
+            *out = pixels;
             let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
             self.update_perf_metrics(&mut telemetry, elapsed_ms);
-            Ok((pixels, telemetry))
+            Ok(telemetry)
         }
 
         #[cfg(target_os = "emscripten")]
@@ -361,6 +422,8 @@ impl NaniteEngine {
                     );
                     if ok {
                         self.browser_scene_uploaded = true;
+                        self.browser_last_key = None;
+                        self.browser_rendered_key = None;
                     }
                 }
                 if self.browser_scene_uploaded {
@@ -374,65 +437,73 @@ impl NaniteEngine {
                         mh = (mh >> 1).max(1);
                         hiz_mips += 1;
                     }
-                    let (uniforms, _) = self.build_uniforms(
-                        camera,
-                        config,
-                        w,
-                        h,
-                        (hiz_w, hiz_h, hiz_mips),
-                        self.browser_has_frame,
-                    );
-                    let taken = browser::take_frame();
-                    let counters_val = browser::read_counters();
-                    let _ = browser::dispatch(bytemuck::bytes_of(&uniforms), w, h);
+                    let mut norm_cfg = *config;
+                    norm_cfg.time = 0.0;
+                    let key = (*camera, norm_cfg, w, h);
+                    let byte_len = (w as usize) * (h as usize) * 4;
+                    out.resize(byte_len, 0);
+                    let copied = browser::take_frame_into(out) as usize;
+                    let mut completed = None;
+                    if copied == byte_len {
+                        self.browser_has_frame = true;
+                        self.browser_in_flight = false;
+                        self.browser_rendered_key = self.browser_last_key;
+                        let mut cbytes = [0u8; std::mem::size_of::<NaniteGpuCounters>()];
+                        let c = if browser::read_counters_into(&mut cbytes) as usize == cbytes.len()
+                        {
+                            *bytemuck::from_bytes::<NaniteGpuCounters>(&cbytes)
+                        } else {
+                            NaniteGpuCounters::default()
+                        };
+                        let ms = browser::last_ms().max(0.1);
+                        let mut telemetry = NaniteTelemetry {
+                            width: w,
+                            height: h,
+                            total_virtual_triangles: self.scene.total_virtual_triangles,
+                            total_instances: self.scene.instances.len() as u32,
+                            visible_instances: c.visible_instances,
+                            total_dag_clusters: self.scene.clusters.len() as u32,
+                            candidate_clusters: c.candidate_clusters,
+                            visible_sw_clusters: c.visible_sw_clusters,
+                            visible_hw_clusters: c.visible_hw_clusters,
+                            rendered_triangles: c
+                                .rendered_sw_tris
+                                .saturating_add(c.rendered_hw_tris),
+                            culled_frustum: c.culled_frustum,
+                            culled_hiz: c.culled_hiz,
+                            culled_backface: c.culled_backface,
+                            culled_lod: c.culled_lod,
+                            render_ms: ms,
+                            smoothed_fps: 0.0,
+                            virtual_gtris_per_sec: 0.0,
+                            backend_label: "Browser WebGPU Nanite Indirect".to_owned(),
+                            adapter_name: "Browser WebGPU".to_owned(),
+                        };
+                        self.update_perf_metrics(&mut telemetry, ms);
+                        completed = Some(telemetry);
+                    }
 
-                    if !taken.is_null() && !taken.is_undefined() {
-                        let arr = js_sys::Uint8Array::new(&taken);
-                        let mut pixels = vec![0u8; arr.length() as usize];
-                        arr.copy_to(&mut pixels);
-                        if pixels.len() == (w as usize) * (h as usize) * 4 {
-                            self.browser_has_frame = true;
-                            let mut c = NaniteGpuCounters::default();
-                            if !counters_val.is_null() && !counters_val.is_undefined() {
-                                let carr = js_sys::Uint8Array::new(&counters_val);
-                                if carr.length() as usize
-                                    == std::mem::size_of::<NaniteGpuCounters>()
-                                {
-                                    let mut cbytes =
-                                        vec![0u8; std::mem::size_of::<NaniteGpuCounters>()];
-                                    carr.copy_to(&mut cbytes);
-                                    c = *bytemuck::from_bytes::<NaniteGpuCounters>(&cbytes);
-                                }
-                            }
-                            let ms = browser::last_ms().max(0.1);
-                            let mut telemetry = NaniteTelemetry {
-                                width: w,
-                                height: h,
-                                total_virtual_triangles: self.scene.total_virtual_triangles,
-                                total_instances: self.scene.instances.len() as u32,
-                                visible_instances: c.visible_instances,
-                                total_dag_clusters: self.scene.clusters.len() as u32,
-                                candidate_clusters: c.candidate_clusters,
-                                visible_sw_clusters: c.visible_sw_clusters,
-                                visible_hw_clusters: c.visible_hw_clusters,
-                                rendered_triangles: c
-                                    .rendered_sw_tris
-                                    .saturating_add(c.rendered_hw_tris),
-                                culled_frustum: c.culled_frustum,
-                                culled_hiz: c.culled_hiz,
-                                culled_backface: c.culled_backface,
-                                culled_lod: c.culled_lod,
-                                render_ms: ms,
-                                smoothed_fps: 0.0,
-                                virtual_gtris_per_sec: 0.0,
-                                backend_label: "Browser WebGPU Nanite Indirect".to_owned(),
-                                adapter_name: "Browser WebGPU".to_owned(),
-                            };
-                            self.update_perf_metrics(&mut telemetry, ms);
-                            return Ok((pixels, telemetry));
+                    // Dispatch only when camera/config changed or initial Hi-Z warm-up has not completed yet.
+                    let dirty = self.browser_last_key != Some(key);
+                    if dirty {
+                        let (uniforms, _) = self.build_uniforms(
+                            camera,
+                            config,
+                            w,
+                            h,
+                            (hiz_w, hiz_h, hiz_mips),
+                            self.browser_has_frame,
+                        );
+                        if browser::dispatch(bytemuck::bytes_of(&uniforms), w, h) {
+                            self.browser_last_key = Some(key);
+                            self.browser_in_flight = true;
                         }
                     }
-                    if self.browser_has_frame {
+
+                    if let Some(telemetry) = completed {
+                        return Ok(telemetry);
+                    }
+                    if self.browser_has_frame || self.browser_in_flight {
                         return Err("nanite_pending".to_owned());
                     }
                 }
@@ -444,9 +515,10 @@ impl NaniteEngine {
             let (_, cull_cam) = self.build_uniforms(camera, config, cw, ch, (0, 0, 0), false);
             let (pixels, mut telemetry) =
                 cpu_fallback::render_cpu_nanite(&self.scene, camera, &cull_cam, config, cw, ch);
+            *out = pixels;
             let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
             self.update_perf_metrics(&mut telemetry, elapsed_ms);
-            Ok((pixels, telemetry))
+            Ok(telemetry)
         }
     }
 }

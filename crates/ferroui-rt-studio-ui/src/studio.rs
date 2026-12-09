@@ -189,6 +189,12 @@ pub struct RayTracingStudio {
     presenter_uifx: RefCell<ViewportPresenter>,
     presenter_nanite: RefCell<ViewportPresenter>,
     presenter_obj: RefCell<ViewportPresenter>,
+    frame_scratch: RefCell<Vec<u8>>,
+    last_badge_text: RefCell<String>,
+    last_adapter_text: RefCell<String>,
+    last_caps_text: RefCell<String>,
+    last_sel_text: RefCell<String>,
+    last_cam_text: RefCell<String>,
     header_bars: StudioHeaderBars,
     ribbon_bar: StudioRibbonBar,
     dock: Rc<StudioDockWorkspace>,
@@ -1905,6 +1911,12 @@ impl RayTracingStudio {
             presenter_uifx: RefCell::new(ViewportPresenter::new()),
             presenter_nanite: RefCell::new(ViewportPresenter::new()),
             presenter_obj: RefCell::new(ViewportPresenter::new()),
+            frame_scratch: RefCell::new(Vec::new()),
+            last_badge_text: RefCell::new(initial_tier.display_name().to_owned()),
+            last_adapter_text: RefCell::new(initial_adapter),
+            last_caps_text: RefCell::new(initial_caps),
+            last_sel_text: RefCell::new("Selected: None".to_owned()),
+            last_cam_text: RefCell::new(String::new()),
             header_bars,
             ribbon_bar,
             dock,
@@ -5398,6 +5410,29 @@ impl RayTracingStudio {
         }
     }
 
+    fn set_tier_badge(&self, label: &str, color: Color) {
+        if let Ok(mut prev) = self.last_badge_text.try_borrow_mut() {
+            if prev.as_str() == label {
+                return;
+            }
+            prev.clear();
+            prev.push_str(label);
+        }
+        self.tier_badge.set_background(Some(brush(color)));
+        self.tier_badge_text.set_text(Some(label));
+    }
+
+    fn set_adapter_status(&self, text: &str) {
+        if let Ok(mut prev) = self.last_adapter_text.try_borrow_mut() {
+            if prev.as_str() == text {
+                return;
+            }
+            prev.clear();
+            prev.push_str(text);
+        }
+        self.status_adapter_text.set_text(Some(text));
+    }
+
     fn refresh_status_bar(&self) {
         let (sel_txt, cam_txt) = {
             let Ok(st) = self.state.try_borrow() else {
@@ -5424,14 +5459,24 @@ impl RayTracingStudio {
             );
             (sel, cam)
         };
-        self.status_selected_text.set_text(Some(&sel_txt));
-        self.status_camera_text.set_text(Some(&cam_txt));
+        if let Ok(mut prev) = self.last_sel_text.try_borrow_mut() {
+            if *prev != sel_txt {
+                self.status_selected_text.set_text(Some(&sel_txt));
+                *prev = sel_txt;
+            }
+        }
+        if let Ok(mut prev) = self.last_cam_text.try_borrow_mut() {
+            if *prev != cam_txt {
+                self.status_camera_text.set_text(Some(&cam_txt));
+                *prev = cam_txt;
+            }
+        }
         self.refresh_viewport_overlays();
     }
 
     fn start_render_loop(self: &Rc<Self>) {
         let timer = DispatcherTimer::new();
-        timer.set_interval(Duration::from_millis(24));
+        timer.set_interval(Duration::from_millis(16));
         let weak = Rc::downgrade(self);
         timer.tick(move |_| {
             if let Some(studio) = weak.upgrade() {
@@ -5464,33 +5509,32 @@ impl RayTracingStudio {
                 if st.ui_fx_params.animate_light
                     || st.ui_fx_params.mode != UiRayTracingEffectMode::FerrofluidGlassTablet
                 {
-                    st.ui_fx_params.time += 0.024;
+                    st.ui_fx_params.time += 0.016;
                 }
                 let p = st.ui_fx_params;
                 let keep_alive = st.ui_fx_engine.needs_tick(&p);
                 (keep_alive, false, None)
             } else if is_nanite {
-                st.nanite_config.time += 0.024;
                 let need_init = st.nanite_engine.is_none();
                 if st.nanite_auto_orbit {
-                    st.nanite_camera.orbit(1.8, 0.0);
+                    st.nanite_camera.orbit(1.2, 0.0);
                 }
-                // On Browser WebGPU keep ticking to harvest async readback frames cleanly
-                #[cfg(target_os = "emscripten")]
-                let keep_alive = {
-                    let _ = need_init;
-                    true
-                };
-                #[cfg(not(target_os = "emscripten"))]
+                let cam = st.nanite_camera;
+                let cfg = st.nanite_config;
+                let browser_pending = st
+                    .nanite_engine
+                    .as_ref()
+                    .is_some_and(|eng| eng.needs_tick(&cam, &cfg));
                 let keep_alive = st.nanite_auto_orbit
                     || st.nanite_drag_action != DragAction::None
                     || need_init
+                    || browser_pending
                     || st.nanite_last_telemetry.is_none();
                 (keep_alive, false, None)
             } else if is_obj {
                 let need_init = st.obj_renderer.is_none();
                 if st.obj_auto_orbit {
-                    st.obj_camera.orbit(1.6, 0.0);
+                    st.obj_camera.orbit(1.1, 0.0);
                 }
                 let browser_pending = st
                     .obj_renderer
@@ -5510,15 +5554,15 @@ impl RayTracingStudio {
                 let mut moved = false;
                 let mut frame_update = None;
                 if st.auto_orbit {
-                    st.engine.camera.orbit(2.6, 0.0);
+                    st.engine.camera.orbit(1.75, 0.0);
                     st.engine.sync_camera();
                     moved = true;
                 }
                 if st.realtime_playing {
-                    if st.engine.step_realtime_animation(0.024) {
+                    if st.engine.step_realtime_animation(0.016) {
                         moved = true;
                     }
-                    st.timeline_frame += 24.0 * 0.024;
+                    st.timeline_frame += 24.0 * 0.016;
                     if st.timeline_frame > 120.0 {
                         st.timeline_frame = 1.0;
                     }
@@ -5546,37 +5590,41 @@ impl RayTracingStudio {
         };
 
         if self.dock.is_uifx_document_active() {
+            let Ok(mut scratch) = self.frame_scratch.try_borrow_mut() else {
+                return;
+            };
             let res = {
                 let Ok(mut st) = self.state.try_borrow_mut() else {
                     return;
                 };
                 let params = st.ui_fx_params;
-                st.ui_fx_engine.render(&params)
+                st.ui_fx_engine.render_into(&params, &mut scratch)
             };
-            if let Ok((rgba, report)) = res {
+            if let Ok(report) = res {
                 if let Ok(mut presenter) = self.presenter_uifx.try_borrow_mut() {
                     presenter.present(
                         &self.viewport_uifx_image,
                         report.width,
                         report.height,
-                        &rgba,
+                        &scratch,
                     );
                 }
-                self.tier_badge
-                    .set_background(Some(brush(STUDIO_BADGE_PURPLE)));
-                self.tier_badge_text.set_text(Some("Optical Shader"));
+                drop(scratch);
+                self.set_tier_badge("Optical Shader", STUDIO_BADGE_PURPLE);
                 let fps = (1000.0 / report.render_ms.max(0.5)).min(999.0);
                 self.telemetry_text.set_text(Some(&format!(
                     "{}×{} · {:.0} FPS ({:.1} ms)",
                     report.width, report.height, fps, report.render_ms
                 )));
-                self.status_adapter_text
-                    .set_text(Some(&report.backend_label));
+                self.set_adapter_status(&report.backend_label);
             }
             return;
         }
 
         if self.dock.is_nanite_document_active() {
+            let Ok(mut scratch) = self.frame_scratch.try_borrow_mut() else {
+                return;
+            };
             let res = {
                 let Ok(mut st) = self.state.try_borrow_mut() else {
                     return;
@@ -5591,17 +5639,18 @@ impl RayTracingStudio {
                 st.nanite_engine
                     .as_mut()
                     .expect("nanite engine")
-                    .render(&cam, &cfg)
+                    .render_into(&cam, &cfg, &mut scratch)
             };
-            if let Ok((rgba, report)) = res {
+            if let Ok(report) = res {
                 if let Ok(mut presenter) = self.presenter_nanite.try_borrow_mut() {
                     presenter.present(
                         &self.viewport_nanite_image,
                         report.width,
                         report.height,
-                        &rgba,
+                        &scratch,
                     );
                 }
+                drop(scratch);
                 let vis_label = self
                     .state
                     .try_borrow()
@@ -5630,9 +5679,7 @@ impl RayTracingStudio {
                     report.culled_backface,
                     report.culled_lod,
                 )));
-                self.tier_badge
-                    .set_background(Some(brush(STUDIO_LIVE_GREEN)));
-                self.tier_badge_text.set_text(Some("Virtual Geometry"));
+                self.set_tier_badge("Virtual Geometry", STUDIO_LIVE_GREEN);
                 self.telemetry_text.set_text(Some(&format!(
                     "{:.1}M vTris · {:.1}K drawn · {:.0} FPS ({:.2} ms) · {:.1} GTris/s",
                     vtris_m,
@@ -5641,13 +5688,15 @@ impl RayTracingStudio {
                     report.render_ms,
                     report.virtual_gtris_per_sec,
                 )));
-                self.status_adapter_text
-                    .set_text(Some(&report.backend_label));
+                self.set_adapter_status(&report.backend_label);
             }
             return;
         }
 
         if self.dock.is_obj_document_active() {
+            let Ok(mut scratch) = self.frame_scratch.try_borrow_mut() else {
+                return;
+            };
             let res = {
                 let Ok(mut st) = self.state.try_borrow_mut() else {
                     return;
@@ -5666,18 +5715,24 @@ impl RayTracingStudio {
                     .scene()
                     .name
                     .clone();
-                let rendered = st
-                    .obj_renderer
-                    .as_mut()
-                    .expect("obj renderer")
-                    .render(&cam, &cfg);
+                let rendered = st.obj_renderer.as_mut().expect("obj renderer").render_into(
+                    &cam,
+                    &cfg,
+                    &mut scratch,
+                );
                 (name, cfg.mode.label(), rendered)
             };
             let (scene_name, mode_label, rendered) = res;
-            if let Ok((rgba, report)) = rendered {
+            if let Ok(report) = rendered {
                 if let Ok(mut presenter) = self.presenter_obj.try_borrow_mut() {
-                    presenter.present(&self.viewport_obj_image, report.width, report.height, &rgba);
+                    presenter.present(
+                        &self.viewport_obj_image,
+                        report.width,
+                        report.height,
+                        &scratch,
+                    );
                 }
+                drop(scratch);
                 if let Ok(mut st) = self.state.try_borrow_mut() {
                     st.obj_last_telemetry = Some(report.clone());
                 }
@@ -5706,8 +5761,7 @@ impl RayTracingStudio {
                     report.point_count,
                     report.backend_label,
                 )));
-                self.tier_badge.set_background(Some(brush(STUDIO_ACCENT)));
-                self.tier_badge_text.set_text(Some("Mesh PBR"));
+                self.set_tier_badge("Mesh PBR", STUDIO_ACCENT);
                 self.telemetry_text.set_text(Some(&format!(
                     "{} tris · {} mtl · {} tex · {:.0} FPS ({:.2} ms)",
                     report.triangle_count,
@@ -5716,21 +5770,23 @@ impl RayTracingStudio {
                     report.smoothed_fps.min(9999.0),
                     report.render_ms,
                 )));
-                self.status_adapter_text
-                    .set_text(Some(&report.backend_label));
+                self.set_adapter_status(&report.backend_label);
             }
             return;
         }
 
+        let Ok(mut scratch) = self.frame_scratch.try_borrow_mut() else {
+            return;
+        };
         let res = {
             let Ok(mut st) = self.state.try_borrow_mut() else {
                 return;
             };
             let cfg = st.config;
-            st.engine.render_frame(&cfg, interactive)
+            st.engine.render_frame_into(&cfg, interactive, &mut scratch)
         };
 
-        if let Ok((rgba, report)) = res {
+        if let Ok(report) = res {
             let tier_changed = self
                 .state
                 .try_borrow()
@@ -5742,8 +5798,14 @@ impl RayTracingStudio {
                 })
                 .unwrap_or(false);
             if let Ok(mut presenter) = self.presenter_3d.try_borrow_mut() {
-                presenter.present(&self.viewport_3d_image, report.width, report.height, &rgba);
+                presenter.present(
+                    &self.viewport_3d_image,
+                    report.width,
+                    report.height,
+                    &scratch,
+                );
             }
+            drop(scratch);
             if let Ok(mut st) = self.state.try_borrow_mut() {
                 st.last_telemetry = Some(report.clone());
             }
@@ -5761,10 +5823,10 @@ impl RayTracingStudio {
             };
             (st.config.target_spp, st.engine.parity_summary())
         };
-        self.tier_badge
-            .set_background(Some(brush(tier_badge_color(report.active_tier))));
-        self.tier_badge_text
-            .set_text(Some(report.active_tier.display_name()));
+        self.set_tier_badge(
+            report.active_tier.display_name(),
+            tier_badge_color(report.active_tier),
+        );
 
         let tag = if report.interactive_preview {
             " · IPR"
@@ -5804,11 +5866,17 @@ impl RayTracingStudio {
                 report.blas_build_count, report.tlas_update_count
             ));
         }
-        self.status_adapter_text.set_text(Some(&format!(
+        let adapter_line = format!(
             "{} · {}{}",
             report.adapter_name, report.backend_label, hw_tags
-        )));
-        self.caps_text.set_text(Some(&caps));
+        );
+        self.set_adapter_status(&adapter_line);
+        if let Ok(mut prev) = self.last_caps_text.try_borrow_mut() {
+            if *prev != caps {
+                self.caps_text.set_text(Some(&caps));
+                *prev = caps;
+            }
+        }
         self.refresh_status_bar();
     }
 }

@@ -231,99 +231,151 @@ fn cs_cull_instances(@builtin(global_invocation_id) gid: vec3<u32>) {
     atomicAdd(&indirect_args[8], 1u);
 }
 
+// Workgroup-local counter accumulators eliminate 64x+ global atomic contention in `cs_cull_clusters`.
+// Indices: 0=cand, 1=frust, 2=hiz, 3=cone, 4=lod, 5=sw_tris, 6=hw_tris, 7=sw_ind_x, 8=hw_ind_x
+var<workgroup> wg_stats: array<atomic<u32>, 9>;
+
 // 1 workgroup (64 threads) per visible instance -> coherent L1 matrix & zero wasted work on culled instances!
 @compute @workgroup_size(64)
 fn cs_cull_clusters(
     @builtin(workgroup_id) wg_id: vec3<u32>,
     @builtin(local_invocation_id) lid: vec3<u32>,
 ) {
+    if (lid.x < 9u) {
+        atomicStore(&wg_stats[lid.x], 0u);
+    }
+    workgroupBarrier();
+
     let vis_inst_idx = wg_id.x;
     let total_vis_inst = atomicLoad(&counters[0]);
-    if (vis_inst_idx >= total_vis_inst) {
-        return;
-    }
 
-    let inst_idx = visible_instances[vis_inst_idx];
-    let inst = instances[inst_idx];
-    let model = instance_matrix(inst);
-    let max_scale = instance_max_scale(inst);
-    let cluster_offset = inst.inst_meta.x;
-    let cluster_count = inst.inst_meta.y;
-    let err_thresh = max(u.cull_camera_pos.w, 0.1);
-    let flags = u.viewport_flags.w;
+    var l_cand = 0u;
+    var l_frust = 0u;
+    var l_hiz = 0u;
+    var l_cone = 0u;
+    var l_lod = 0u;
+    var l_sw_tris = 0u;
+    var l_hw_tris = 0u;
+    var l_sw_ind_x = 0u;
+    var l_hw_ind_x = 0u;
 
-    for (var ci = lid.x; ci < cluster_count; ci = ci + 64u) {
-        let cidx = cluster_offset + ci;
-        let c = clusters[cidx];
-        atomicAdd(&counters[1], 1u);
+    if (vis_inst_idx < total_vis_inst) {
+        let inst_idx = visible_instances[vis_inst_idx];
+        let inst = instances[inst_idx];
+        let model = instance_matrix(inst);
+        let max_scale = instance_max_scale(inst);
+        let cluster_offset = inst.inst_meta.x;
+        let cluster_count = inst.inst_meta.y;
+        let err_thresh = max(u.cull_camera_pos.w, 0.1);
+        let flags = u.viewport_flags.w;
 
-        // 1. Continuous Crack-Free Monotonic DAG LOD Cut:
-        //    Render cluster C iff self_error <= threshold AND parent_error > threshold!
-        let self_center = (model * vec4<f32>(c.lod_bounds.xyz, 1.0)).xyz;
-        let self_rad = c.lod_bounds.w * max_scale;
-        let self_err_px = projected_lod_error_px(self_center, self_rad, c.error_data.x * max_scale);
+        for (var ci = lid.x; ci < cluster_count; ci = ci + 64u) {
+            let cidx = cluster_offset + ci;
+            let c = clusters[cidx];
+            l_cand = l_cand + 1u;
 
-        let parent_center = (model * vec4<f32>(c.parent_lod_bounds.xyz, 1.0)).xyz;
-        let parent_rad = c.parent_lod_bounds.w * max_scale;
-        let parent_err_px = projected_lod_error_px(parent_center, parent_rad, c.error_data.y * max_scale);
-
-        if (!(self_err_px <= err_thresh && parent_err_px > err_thresh)) {
-            atomicAdd(&counters[7], 1u);
-            continue;
-        }
-
-        // 2. Per-Cluster 6-Plane Frustum Culling
-        let world_c = (model * vec4<f32>(c.bounds_sphere.xyz, 1.0)).xyz;
-        let world_r = c.bounds_sphere.w * max_scale;
-        if (!sphere_in_frustum(world_c, world_r)) {
-            atomicAdd(&counters[4], 1u);
-            continue;
-        }
-
-        // 3. Per-Cluster Normal Cone Backface Culling (rejects entire 128-tri backfacing meshlets!)
-        if ((flags & 4u) != 0u && c.cone_axis_cutoff.w < 1.05) {
-            let world_axis = normalize((model * vec4<f32>(c.cone_axis_cutoff.xyz, 0.0)).xyz);
-            let view_vec = world_c - u.cull_camera_pos.xyz;
-            let view_dist = length(view_vec);
-            if (view_dist > world_r * 1.15) {
-                let conservative_cutoff = c.cone_axis_cutoff.w + (world_r / view_dist);
-                if (dot(view_vec / view_dist, world_axis) >= conservative_cutoff) {
-                    atomicAdd(&counters[6], 1u);
+            // 1. Continuous Crack-Free Monotonic DAG LOD Cut (short-circuited for leaf/root clusters):
+            //    Render cluster C iff self_error <= threshold AND parent_error > threshold!
+            if (c.error_data.x > 0.0) {
+                let self_center = (model * vec4<f32>(c.lod_bounds.xyz, 1.0)).xyz;
+                let self_rad = c.lod_bounds.w * max_scale;
+                let self_err_px = projected_lod_error_px(self_center, self_rad, c.error_data.x * max_scale);
+                if (self_err_px > err_thresh) {
+                    l_lod = l_lod + 1u;
                     continue;
                 }
             }
-        }
 
-        // 4. Per-Cluster Temporal Hi-Z Occlusion Culling
-        if (sphere_occluded_by_hiz(world_c, world_r)) {
-            atomicAdd(&counters[5], 1u);
-            continue;
-        }
-
-        // 5. Dual-Queue Classification: Software Compute Micropolygon vs Large-Triangle / HW Rasterizer
-        let dist = max(length(world_c - u.camera_pos.xyz) - world_r, 0.2);
-        let cluster_px_diam = (2.0 * world_r / dist) * u.camera_pos.w;
-        let tri_count_f = max(f32(c.mesh_slice.w), 1.0);
-        let avg_tri_px = cluster_px_diam / sqrt(tri_count_f);
-
-        if (avg_tri_px <= u.render_params.y && dist > world_r * 1.35) {
-            let sw_slot = atomicAdd(&counters[2], 1u);
-            if (sw_slot < SW_QUEUE_CAP) {
-                visible_clusters[sw_slot] = VisibleCluster(inst_idx, cidx, 0u, u.hiz_info.w);
-                if (sw_slot < SW_DISPATCH_X_MAX) {
-                    atomicAdd(&indirect_args[0], 1u);
+            if (c.error_data.y < 1e18) {
+                let parent_center = (model * vec4<f32>(c.parent_lod_bounds.xyz, 1.0)).xyz;
+                let parent_rad = c.parent_lod_bounds.w * max_scale;
+                let parent_err_px = projected_lod_error_px(parent_center, parent_rad, c.error_data.y * max_scale);
+                if (parent_err_px <= err_thresh) {
+                    l_lod = l_lod + 1u;
+                    continue;
                 }
-                let needed_y = (sw_slot / SW_DISPATCH_X_MAX) + 1u;
-                atomicMax(&indirect_args[1], needed_y);
-                atomicAdd(&counters[8], c.mesh_slice.w);
             }
-        } else {
-            let hw_slot = atomicAdd(&counters[3], 1u);
-            if (hw_slot < HW_QUEUE_CAP) {
-                visible_clusters[HW_QUEUE_OFFSET + hw_slot] = VisibleCluster(inst_idx, cidx, 1u, u.hiz_info.w);
-                atomicAdd(&indirect_args[4], 1u);
-                atomicAdd(&counters[9], c.mesh_slice.w);
+
+            // 2. Per-Cluster 6-Plane Frustum Culling
+            let world_c = (model * vec4<f32>(c.bounds_sphere.xyz, 1.0)).xyz;
+            let world_r = c.bounds_sphere.w * max_scale;
+            if (!sphere_in_frustum(world_c, world_r)) {
+                l_frust = l_frust + 1u;
+                continue;
             }
+
+            // 3. Per-Cluster Normal Cone Backface Culling (rejects entire 128-tri backfacing meshlets!)
+            if ((flags & 4u) != 0u && c.cone_axis_cutoff.w < 1.05) {
+                let world_axis = normalize((model * vec4<f32>(c.cone_axis_cutoff.xyz, 0.0)).xyz);
+                let view_vec = world_c - u.cull_camera_pos.xyz;
+                let view_dist = length(view_vec);
+                if (view_dist > world_r * 1.15) {
+                    let conservative_cutoff = c.cone_axis_cutoff.w + (world_r / view_dist);
+                    if (dot(view_vec / view_dist, world_axis) >= conservative_cutoff) {
+                        l_cone = l_cone + 1u;
+                        continue;
+                    }
+                }
+            }
+
+            // 4. Per-Cluster Temporal Hi-Z Occlusion Culling
+            if (sphere_occluded_by_hiz(world_c, world_r)) {
+                l_hiz = l_hiz + 1u;
+                continue;
+            }
+
+            // 5. Dual-Queue Classification: Software Compute Micropolygon vs Large-Triangle / HW Rasterizer
+            let dist = max(length(world_c - u.camera_pos.xyz) - world_r, 0.2);
+            let cluster_px_diam = (2.0 * world_r / dist) * u.camera_pos.w;
+            let tri_count_f = max(f32(c.mesh_slice.w), 1.0);
+            let avg_tri_px = cluster_px_diam / sqrt(tri_count_f);
+
+            if (avg_tri_px <= u.render_params.y && dist > world_r * 1.35) {
+                let sw_slot = atomicAdd(&counters[2], 1u);
+                if (sw_slot < SW_QUEUE_CAP) {
+                    visible_clusters[sw_slot] = VisibleCluster(inst_idx, cidx, 0u, u.hiz_info.w);
+                    if (sw_slot < SW_DISPATCH_X_MAX) {
+                        l_sw_ind_x = l_sw_ind_x + 1u;
+                    } else if ((sw_slot % SW_DISPATCH_X_MAX) == 0u) {
+                        let needed_y = (sw_slot / SW_DISPATCH_X_MAX) + 1u;
+                        atomicMax(&indirect_args[1], needed_y);
+                    }
+                    l_sw_tris = l_sw_tris + c.mesh_slice.w;
+                }
+            } else {
+                let hw_slot = atomicAdd(&counters[3], 1u);
+                if (hw_slot < HW_QUEUE_CAP) {
+                    visible_clusters[HW_QUEUE_OFFSET + hw_slot] = VisibleCluster(inst_idx, cidx, 1u, u.hiz_info.w);
+                    l_hw_ind_x = l_hw_ind_x + 1u;
+                    l_hw_tris = l_hw_tris + c.mesh_slice.w;
+                }
+            }
+        }
+    }
+
+    if (l_cand != 0u) { atomicAdd(&wg_stats[0], l_cand); }
+    if (l_frust != 0u) { atomicAdd(&wg_stats[1], l_frust); }
+    if (l_hiz != 0u) { atomicAdd(&wg_stats[2], l_hiz); }
+    if (l_cone != 0u) { atomicAdd(&wg_stats[3], l_cone); }
+    if (l_lod != 0u) { atomicAdd(&wg_stats[4], l_lod); }
+    if (l_sw_tris != 0u) { atomicAdd(&wg_stats[5], l_sw_tris); }
+    if (l_hw_tris != 0u) { atomicAdd(&wg_stats[6], l_hw_tris); }
+    if (l_sw_ind_x != 0u) { atomicAdd(&wg_stats[7], l_sw_ind_x); }
+    if (l_hw_ind_x != 0u) { atomicAdd(&wg_stats[8], l_hw_ind_x); }
+    workgroupBarrier();
+
+    if (lid.x < 9u) {
+        let v = atomicLoad(&wg_stats[lid.x]);
+        if (v != 0u) {
+            if (lid.x == 0u) { atomicAdd(&counters[1], v); }
+            else if (lid.x == 1u) { atomicAdd(&counters[4], v); }
+            else if (lid.x == 2u) { atomicAdd(&counters[5], v); }
+            else if (lid.x == 3u) { atomicAdd(&counters[6], v); }
+            else if (lid.x == 4u) { atomicAdd(&counters[7], v); }
+            else if (lid.x == 5u) { atomicAdd(&counters[8], v); }
+            else if (lid.x == 6u) { atomicAdd(&counters[9], v); }
+            else if (lid.x == 7u) { atomicAdd(&indirect_args[0], v); }
+            else { atomicAdd(&indirect_args[4], v); }
         }
     }
 }
@@ -389,9 +441,10 @@ const HW_QUEUE_OFFSET: u32 = 327680u;
 @group(0) @binding(7) var<storage, read_write> vis_buf: array<atomic<u32>>;
 @group(0) @binding(8) var<storage, read_write> overdraw_buf: array<atomic<u32>>;
 
-// Cooperative L1 workgroup vertex cache: 64 transformed screen-space vertices (1 KB SRAM)
+// Cooperative L1 workgroup vertex cache: 64 transformed screen-space vertices (1 KB SRAM) + shared MVP
 var<workgroup> sh_screen: array<vec4<f32>, 64>;
 var<workgroup> sh_valid: array<u32, 64>;
+var<workgroup> sh_mvp: mat4x4<f32>;
 
 fn instance_matrix(inst: NaniteInstance) -> mat4x4<f32> {
     return mat4x4<f32>(inst.model_col0, inst.model_col1, inst.model_col2, inst.model_col3);
@@ -410,7 +463,9 @@ fn cs_clear_targets(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     atomicStore(&depth_buf[idx], 0u);
     atomicStore(&vis_buf[idx], 0xFFFFFFFFu);
-    atomicStore(&overdraw_buf[idx], 0u);
+    if (u32(u.render_params.x + 0.5) == 5u) {
+        atomicStore(&overdraw_buf[idx], 0u);
+    }
 }
 
 fn load_cluster_verts_shared(vc: VisibleCluster, lid: u32) {
@@ -418,10 +473,8 @@ fn load_cluster_verts_shared(vc: VisibleCluster, lid: u32) {
     let vert_offset = c.mesh_slice.x;
     let vert_count = c.mesh_slice.y;
     if (lid < vert_count && lid < 64u) {
-        let inst = instances[vc.instance_idx];
-        let mvp = u.view_proj * instance_matrix(inst);
         let v = vertices[vert_offset + lid];
-        let clip = mvp * vec4<f32>(v.pos_u.xyz, 1.0);
+        let clip = sh_mvp * vec4<f32>(v.pos_u.xyz, 1.0);
         if (clip.w > 0.02) {
             let inv_w = 1.0 / clip.w;
             let sx = (clip.x * inv_w * 0.5 + 0.5) * f32(u.viewport_flags.x);
@@ -460,12 +513,14 @@ fn raster_small_tri(vis_slot: u32, tri_id: u32, write_vis: bool) {
         return;
     }
 
+    // Exact pixel-center inclusion bounds (samples at px + 0.5, py + 0.5):
+    // immediately culls sub-pixel triangles covering zero pixel centers and shrinks 3x3 AABBs to 1x1!
     let w_f = f32(u.viewport_flags.x);
     let h_f = f32(u.viewport_flags.y);
-    let min_xf = max(floor(min(p0.x, min(p1.x, p2.x))), 0.0);
-    let min_yf = max(floor(min(p0.y, min(p1.y, p2.y))), 0.0);
-    let max_xf = min(ceil(max(p0.x, max(p1.x, p2.x))), w_f - 1.0);
-    let max_yf = min(ceil(max(p0.y, max(p1.y, p2.y))), h_f - 1.0);
+    let min_xf = max(ceil(min(p0.x, min(p1.x, p2.x)) - 0.5), 0.0);
+    let min_yf = max(ceil(min(p0.y, min(p1.y, p2.y)) - 0.5), 0.0);
+    let max_xf = min(floor(max(p0.x, max(p1.x, p2.x)) - 0.5), w_f - 1.0);
+    let max_yf = min(floor(max(p0.y, max(p1.y, p2.y)) - 0.5), h_f - 1.0);
     if (min_xf > max_xf || min_yf > max_yf) {
         return;
     }
@@ -479,33 +534,73 @@ fn raster_small_tri(vis_slot: u32, tri_id: u32, write_vis: bool) {
         return;
     }
 
-    let inv_area = 1.0 / area;
     let stride = u.viewport_flags.x;
+    let track_overdraw = !write_vis && (u32(u.render_params.x + 0.5) == 5u);
+
+    // Ultra-fast Early-Z rejection for single-pixel micropolygons before edge setup
+    if (x0 == x1 && y0 == y1 && !track_overdraw) {
+        let max_z_u = bitcast<u32>(max(p0.z, max(p1.z, p2.z)));
+        let cur_z_u = atomicLoad(&depth_buf[u32(y0) * stride + u32(x0)]);
+        if (write_vis) {
+            if (max_z_u < cur_z_u) {
+                return;
+            }
+        } else {
+            if (max_z_u <= cur_z_u) {
+                return;
+            }
+        }
+    }
+
+    let inv_area = 1.0 / area;
     let vis_payload = (vis_slot << 7u) | (tri_id & 0x7Fu);
 
+    // Incremental edge equations: E(x, y) = (b.x - a.x)*(y - a.y) - (b.y - a.y)*(x - a.x)
+    let dw0_dx = p1.y - p2.y;
+    let dw0_dy = p2.x - p1.x;
+    let dw1_dx = p2.y - p0.y;
+    let dw1_dy = p0.x - p2.x;
+    let dw2_dx = p0.y - p1.y;
+    let dw2_dy = p1.x - p0.x;
+
+    let p_start = vec2<f32>(f32(x0) + 0.5, f32(y0) + 0.5);
+    var w0_row = edge_fn(p1.xy, p2.xy, p_start);
+    var w1_row = edge_fn(p2.xy, p0.xy, p_start);
+    var w2_row = edge_fn(p0.xy, p1.xy, p_start);
+
     for (var py = y0; py <= y1; py = py + 1) {
+        var w0 = w0_row;
+        var w1 = w1_row;
+        var w2 = w2_row;
+        let row_idx = u32(py) * stride;
         for (var px = x0; px <= x1; px = px + 1) {
-            let p = vec2<f32>(f32(px) + 0.5, f32(py) + 0.5);
-            let w0 = edge_fn(p1.xy, p2.xy, p);
-            let w1 = edge_fn(p2.xy, p0.xy, p);
-            let w2 = edge_fn(p0.xy, p1.xy, p);
             if (w0 <= 0.0 && w1 <= 0.0 && w2 <= 0.0) {
                 let b0 = w0 * inv_area;
                 let b1 = w1 * inv_area;
                 let b2 = 1.0 - b0 - b1;
                 let depth = clamp(b0 * p0.z + b1 * p1.z + b2 * p2.z, 0.0, 1.0);
                 let depth_u = bitcast<u32>(depth);
-                let idx = u32(py) * stride + u32(px);
+                let idx = row_idx + u32(px);
                 if (!write_vis) {
-                    atomicMax(&depth_buf[idx], depth_u);
-                    atomicAdd(&overdraw_buf[idx], 1u);
+                    if (depth_u > atomicLoad(&depth_buf[idx])) {
+                        atomicMax(&depth_buf[idx], depth_u);
+                    }
+                    if (track_overdraw) {
+                        atomicAdd(&overdraw_buf[idx], 1u);
+                    }
                 } else {
                     if (depth_u == atomicLoad(&depth_buf[idx])) {
                         atomicStore(&vis_buf[idx], vis_payload);
                     }
                 }
             }
+            w0 = w0 + dw0_dx;
+            w1 = w1 + dw1_dx;
+            w2 = w2 + dw2_dx;
         }
+        w0_row = w0_row + dw0_dy;
+        w1_row = w1_row + dw1_dy;
+        w2_row = w2_row + dw2_dy;
     }
 }
 
@@ -519,6 +614,11 @@ fn cs_sw_rasterize_depth(
     let vis_slot = wg_id.y * SW_DISPATCH_X_MAX + wg_id.x;
     let vc = visible_clusters[vis_slot];
     let valid_slot = vc.pad == u.hiz_info.w;
+    if (valid_slot && lid.x == 0u) {
+        let inst = instances[vc.instance_idx];
+        sh_mvp = u.view_proj * instance_matrix(inst);
+    }
+    workgroupBarrier();
     if (valid_slot) {
         load_cluster_verts_shared(vc, lid.x);
     }
@@ -537,6 +637,11 @@ fn cs_sw_rasterize_vis(
     let vis_slot = wg_id.y * SW_DISPATCH_X_MAX + wg_id.x;
     let vc = visible_clusters[vis_slot];
     let valid_slot = vc.pad == u.hiz_info.w;
+    if (valid_slot && lid.x == 0u) {
+        let inst = instances[vc.instance_idx];
+        sh_mvp = u.view_proj * instance_matrix(inst);
+    }
+    workgroupBarrier();
     if (valid_slot) {
         load_cluster_verts_shared(vc, lid.x);
     }
@@ -551,6 +656,11 @@ fn cs_sw_rasterize_vis(
 fn raster_large_cluster(vis_slot: u32, lid: u32, write_vis: bool) {
     let vc = visible_clusters[vis_slot];
     let c = clusters[vc.cluster_idx];
+    if (lid == 0u) {
+        let inst = instances[vc.instance_idx];
+        sh_mvp = u.view_proj * instance_matrix(inst);
+    }
+    workgroupBarrier();
     load_cluster_verts_shared(vc, lid);
     workgroupBarrier();
 
@@ -559,6 +669,7 @@ fn raster_large_cluster(vis_slot: u32, lid: u32, write_vis: bool) {
     let w_f = f32(u.viewport_flags.x);
     let h_f = f32(u.viewport_flags.y);
     let stride = u.viewport_flags.x;
+    let track_overdraw = !write_vis && (u32(u.render_params.x + 0.5) == 5u);
 
     for (var tri_id = 0u; tri_id < tri_count; tri_id = tri_id + 1u) {
         let packed = packed_indices[tri_offset + tri_id];
@@ -575,10 +686,10 @@ fn raster_large_cluster(vis_slot: u32, lid: u32, write_vis: bool) {
         if (area >= -1e-5) {
             continue;
         }
-        let min_xf = max(floor(min(p0.x, min(p1.x, p2.x))), 0.0);
-        let min_yf = max(floor(min(p0.y, min(p1.y, p2.y))), 0.0);
-        let max_xf = min(ceil(max(p0.x, max(p1.x, p2.x))), w_f - 1.0);
-        let max_yf = min(ceil(max(p0.y, max(p1.y, p2.y))), h_f - 1.0);
+        let min_xf = max(ceil(min(p0.x, min(p1.x, p2.x)) - 0.5), 0.0);
+        let min_yf = max(ceil(min(p0.y, min(p1.y, p2.y)) - 0.5), 0.0);
+        let max_xf = min(floor(max(p0.x, max(p1.x, p2.x)) - 0.5), w_f - 1.0);
+        let max_yf = min(floor(max(p0.y, max(p1.y, p2.y)) - 0.5), h_f - 1.0);
         if (min_xf > max_xf || min_yf > max_yf) {
             continue;
         }
@@ -606,8 +717,12 @@ fn raster_large_cluster(vis_slot: u32, lid: u32, write_vis: bool) {
                 let depth_u = bitcast<u32>(depth);
                 let idx = py * stride + px;
                 if (!write_vis) {
-                    atomicMax(&depth_buf[idx], depth_u);
-                    atomicAdd(&overdraw_buf[idx], 1u);
+                    if (depth_u > atomicLoad(&depth_buf[idx])) {
+                        atomicMax(&depth_buf[idx], depth_u);
+                    }
+                    if (track_overdraw) {
+                        atomicAdd(&overdraw_buf[idx], 1u);
+                    }
                 } else {
                     if (depth_u == atomicLoad(&depth_buf[idx])) {
                         atomicStore(&vis_buf[idx], vis_payload);
@@ -828,20 +943,21 @@ fn compute_ssao(px: i32, py: i32, w: i32, h: i32, center_z: f32) -> f32 {
     return clamp(1.0 - (occ / 8.0) * 0.78, 0.22, 1.0);
 }
 
-// Screen-space contact shadow march toward screen-projected sun direction
+// Screen-space contact shadow march toward screen-projected sun direction (early-exit on first hit!)
 fn compute_contact_shadow(px: i32, py: i32, w: i32, h: i32, center_z: f32) -> f32 {
     let sun_step = normalize(vec2<f32>(u.sun_dir_intensity.x + 0.35, -max(u.sun_dir_intensity.y, 0.25)));
-    var shadow = 1.0;
+    let max_z = center_z * 1.45;
+    let dz = center_z * 0.004;
     for (var s = 1; s <= 10; s = s + 1) {
         let sx = clamp(px + i32(sun_step.x * f32(s) * 2.2), 0, w - 1);
         let sy = clamp(py + i32(sun_step.y * f32(s) * 2.2), 0, h - 1);
         let sz = bitcast<f32>(depth_buf[u32(sy) * u32(w) + u32(sx)]);
-        let expected_z = center_z + f32(s) * center_z * 0.004;
-        if (sz > expected_z + 0.0002 && sz < center_z * 1.45) {
-            shadow = min(shadow, 0.38);
+        let expected_z = center_z + f32(s) * dz;
+        if (sz > expected_z + 0.0002 && sz < max_z) {
+            return 0.38;
         }
     }
-    return shadow;
+    return 1.0;
 }
 
 @compute @workgroup_size(8, 8)
@@ -867,6 +983,21 @@ fn cs_shade_visbuffer(@builtin(global_invocation_id) gid: vec3<u32>) {
             bg = vec3<f32>(0.11, 0.12, 0.14);
         }
         textureStore(output_tex, vec2<i32>(i32(gid.x), i32(gid.y)), vec4<f32>(bg, 1.0));
+        return;
+    }
+
+    // Fast path for Overdraw & Depth debug views: skip all vertex/cluster/barycentric fetches!
+    if (vis_mode == 5u) {
+        let od = f32(overdraw_buf[idx]);
+        let t = clamp((od - 1.0) / 10.0, 0.0, 1.0);
+        let col = mix(vec3<f32>(0.08, 0.28, 0.78), mix(vec3<f32>(0.20, 0.88, 0.38), vec3<f32>(0.98, 0.22, 0.16), t), clamp(t * 2.0, 0.0, 1.0));
+        textureStore(output_tex, vec2<i32>(i32(gid.x), i32(gid.y)), vec4<f32>(col, 1.0));
+        return;
+    }
+    if (vis_mode == 7u) {
+        let d_vis = clamp(pow(depth_z, 0.35), 0.0, 1.0);
+        let col = vec3<f32>(d_vis, d_vis * 0.95, d_vis * 0.90);
+        textureStore(output_tex, vec2<i32>(i32(gid.x), i32(gid.y)), vec4<f32>(col, 1.0));
         return;
     }
 
@@ -913,22 +1044,13 @@ fn cs_shade_visbuffer(@builtin(global_invocation_id) gid: vec3<u32>) {
     let pb1 = b1 * inv_w1;
     let pb2 = b2 * inv_w2;
     let pb_sum = max(pb0 + pb1 + pb2, 1e-8);
-    let bw0 = pb0 / pb_sum;
-    let bw1 = pb1 / pb_sum;
-    let bw2 = pb2 / pb_sum;
+    let inv_pb = 1.0 / pb_sum;
+    let bw0 = pb0 * inv_pb;
+    let bw1 = pb1 * inv_pb;
+    let bw2 = pb2 * inv_pb;
 
-    let world_pos = wp0 * bw0 + wp1 * bw1 + wp2 * bw2;
     let local_n = normalize(v0.norm_v.xyz * bw0 + v1.norm_v.xyz * bw1 + v2.norm_v.xyz * bw2);
     let world_n_base = normalize((model * vec4<f32>(local_n, 0.0)).xyz);
-
-    // Procedural high-frequency triplanar micro-bump detail for tactile carved stone & metal
-    let bump_p = world_pos * 5.2;
-    let bump = vec3<f32>(
-        sin(bump_p.y * 2.1 + bump_p.z * 1.7) * 0.045,
-        cos(bump_p.x * 1.9 - bump_p.z * 2.3) * 0.045,
-        sin(bump_p.x * 2.4 + bump_p.y * 1.5) * 0.045,
-    );
-    let n = normalize(world_n_base + bump);
 
     var out_rgb: vec3<f32>;
 
@@ -964,18 +1086,9 @@ fn cs_shade_visbuffer(@builtin(global_invocation_id) gid: vec3<u32>) {
         let rc = select(vec3<f32>(0.24, 0.62, 0.95), vec3<f32>(0.96, 0.62, 0.18), vc.raster_mode != 0u);
         let ndl = 0.55 + 0.45 * max(dot(world_n_base, normalize(u.sun_dir_intensity.xyz)), 0.0);
         out_rgb = rc * ndl;
-    } else if (vis_mode == 5u) {
-        // Pixel Overdraw Heatmap
-        let od = f32(overdraw_buf[idx]);
-        let t = clamp((od - 1.0) / 10.0, 0.0, 1.0);
-        out_rgb = mix(vec3<f32>(0.08, 0.28, 0.78), mix(vec3<f32>(0.20, 0.88, 0.38), vec3<f32>(0.98, 0.22, 0.16), t), clamp(t * 2.0, 0.0, 1.0));
     } else if (vis_mode == 6u) {
         // Smooth World Normals
         out_rgb = world_n_base * 0.5 + 0.5;
-    } else if (vis_mode == 7u) {
-        // Linearized Reverse-Z Depth
-        let d_vis = clamp(pow(depth_z, 0.35), 0.0, 1.0);
-        out_rgb = vec3<f32>(d_vis, d_vis * 0.95, d_vis * 0.90);
     } else if (vis_mode == 8u) {
         // Instanced Asset IDs
         let ic = nanite_pastel_color(vc.instance_idx * 73u + 5u);
@@ -983,6 +1096,15 @@ fn cs_shade_visbuffer(@builtin(global_invocation_id) gid: vec3<u32>) {
         out_rgb = ic * ndl;
     } else {
         // Full Deferred Cook-Torrance PBR + Triplanar Detail + SSAO + Contact Shadows + Aerial Fog + ACES!
+        let world_pos = wp0 * bw0 + wp1 * bw1 + wp2 * bw2;
+        let bump_p = world_pos * 5.2;
+        let bump = vec3<f32>(
+            sin(bump_p.y * 2.1 + bump_p.z * 1.7) * 0.045,
+            cos(bump_p.x * 1.9 - bump_p.z * 2.3) * 0.045,
+            sin(bump_p.x * 2.4 + bump_p.y * 1.5) * 0.045,
+        );
+        let n = normalize(world_n_base + bump);
+
         let sun_dir = normalize(u.sun_dir_intensity.xyz);
         let sun_int = u.sun_dir_intensity.w;
         let view_dir = normalize(u.camera_pos.xyz - world_pos);
@@ -1003,23 +1125,29 @@ fn cs_shade_visbuffer(@builtin(global_invocation_id) gid: vec3<u32>) {
         let denom = ndh * ndh * (a2 - 1.0) + 1.0;
         let dist_ggx = a2 / max(3.14159265 * denom * denom, 1e-5);
         let f0 = mix(vec3<f32>(0.04), albedo, metallic);
-        let fresnel = f0 + (1.0 - f0) * pow(1.0 - vdh, 5.0);
+        let om_vdh = 1.0 - vdh;
+        let om_vdh2 = om_vdh * om_vdh;
+        let fresnel = f0 + (1.0 - f0) * (om_vdh2 * om_vdh2 * om_vdh);
         let k = (rough + 1.0) * (rough + 1.0) * 0.125;
         let g_v = ndv / (ndv * (1.0 - k) + k);
         let g_l = ndl / (ndl * (1.0 - k) + k);
         let spec = (dist_ggx * fresnel * g_v * g_l) / max(4.0 * ndv * ndl, 0.05);
         let kd = (vec3<f32>(1.0) - fresnel) * (1.0 - metallic);
-        let diff = kd * albedo / 3.14159265;
+        let diff = kd * albedo * 0.318309886;
 
         let ao = compute_ssao(i32(gid.x), i32(gid.y), i32(w), i32(h), depth_z);
-        let shadow = select(0.26, compute_contact_shadow(i32(gid.x), i32(gid.y), i32(w), i32(h), depth_z), ndl > 0.04);
+        var shadow = 0.26;
+        if (ndl > 0.04) {
+            shadow = compute_contact_shadow(i32(gid.x), i32(gid.y), i32(w), i32(h), depth_z);
+        }
 
         let sun_col = vec3<f32>(1.15, 0.96, 0.74) * (sun_int * 0.88);
         let direct = (diff + spec) * sun_col * ndl * shadow;
 
         // Deep cinematic hemisphere sky + warm bounced ground GI (high dynamic contrast!)
         let sky_hemi = mix(vec3<f32>(0.18, 0.14, 0.11), vec3<f32>(0.22, 0.36, 0.58), n.y * 0.5 + 0.5);
-        let rim = pow(1.0 - ndv, 3.5) * vec3<f32>(0.32, 0.44, 0.62) * (1.0 - rough * 0.55);
+        let om_ndv = 1.0 - ndv;
+        let rim = (om_ndv * om_ndv * om_ndv * sqrt(om_ndv)) * vec3<f32>(0.32, 0.44, 0.62) * (1.0 - rough * 0.55);
         let ambient = (albedo * sky_hemi * (1.0 - metallic * 0.55) + fresnel * sky_hemi * 0.65 + rim) * (ao * ao) * 0.42;
 
         var hdr = (direct + ambient) * (u.render_params.z * 0.92);

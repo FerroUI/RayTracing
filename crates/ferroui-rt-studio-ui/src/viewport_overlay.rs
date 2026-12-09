@@ -39,8 +39,18 @@ use ferroui_theme_studio::widgets::{
     h_strip, icon_button, icon_toggle_button, label, mono_label, studio_button, v_divider,
 };
 use progpu::ray_tracing::RayTracingBackendPreference;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct GizmoCacheKey {
+    visible: bool,
+    tool: TransformTool,
+    origin_bits: Option<[u32; 3]>,
+    cam_bits: [u32; 7],
+    stage_bits: [u64; 2],
+    render_dims: (u32, u32),
+}
 
 /// Complete Viewport header (Panel Menu Bar + Icon Toolbar) and live 3D Canvas overlay layer.
 pub struct StudioViewportChrome {
@@ -75,6 +85,8 @@ pub struct StudioViewportChrome {
     axis_lines: [(Ref<Line>, Ref<TextBlock>); 3],
     gizmo_canvas: Ref<Canvas>,
 
+    last_axis_key: RefCell<Option<(bool, u32, u32)>>,
+    last_gizmo_key: RefCell<Option<GizmoCacheKey>>,
     syncing: Rc<Cell<bool>>,
 }
 
@@ -582,6 +594,8 @@ impl StudioViewportChrome {
             axis_canvas,
             axis_lines: [axis_x, axis_y, axis_z],
             gizmo_canvas,
+            last_axis_key: RefCell::new(None),
+            last_gizmo_key: RefCell::new(None),
             syncing,
         }
     }
@@ -653,6 +667,12 @@ impl StudioViewportChrome {
 
     /// Update the bottom-left live 3D Orientation Axis Triad from the active camera basis.
     pub fn update_axis_triad(&self, visible: bool, camera: &StudioCameraRig) {
+        let key = (visible, camera.yaw.to_bits(), camera.pitch.to_bits());
+        if *self.last_axis_key.borrow() == Some(key) {
+            return;
+        }
+        *self.last_axis_key.borrow_mut() = Some(key);
+
         self.axis_canvas.set_is_visible(visible);
         if !visible {
             return;
@@ -690,6 +710,28 @@ impl StudioViewportChrome {
         render_w: u32,
         render_h: u32,
     ) {
+        let key = GizmoCacheKey {
+            visible,
+            tool,
+            origin_bits: selected_world_pos
+                .map(|p| [p[0].to_bits(), p[1].to_bits(), p[2].to_bits()]),
+            cam_bits: [
+                camera.target[0].to_bits(),
+                camera.target[1].to_bits(),
+                camera.target[2].to_bits(),
+                camera.yaw.to_bits(),
+                camera.pitch.to_bits(),
+                camera.distance.to_bits(),
+                camera.fov_y_degrees.to_bits(),
+            ],
+            stage_bits: [stage_w.round().to_bits(), stage_h.round().to_bits()],
+            render_dims: (render_w, render_h),
+        };
+        if *self.last_gizmo_key.borrow() == Some(key) {
+            return;
+        }
+        *self.last_gizmo_key.borrow_mut() = Some(key);
+
         self.gizmo_canvas.children().clear();
         if !visible || stage_w < 32.0 || stage_h < 32.0 || render_w == 0 || render_h == 0 {
             return;

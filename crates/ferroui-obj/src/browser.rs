@@ -52,8 +52,8 @@ extern "C" {
         show_points: bool,
     ) -> bool;
 
-    #[wasm_bindgen(js_name = progpuObjGpuTakeFrame)]
-    pub fn take_frame() -> JsValue;
+    #[wasm_bindgen(js_name = progpuObjGpuTakeFrameInto)]
+    pub fn take_frame_into(dst: &mut [u8]) -> u32;
 
     #[wasm_bindgen(js_name = progpuObjGpuLastMs)]
     pub fn last_ms() -> f64;
