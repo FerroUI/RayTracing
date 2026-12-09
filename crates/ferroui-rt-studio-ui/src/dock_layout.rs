@@ -44,44 +44,41 @@ pub enum StudioWorkspacePreset {
 }
 
 impl StudioWorkspacePreset {
-    pub const ALL_DROPDOWN: [Self; 6] = [
+    /// Production workspaces exposed in the primary Workspace dropdown & Left Tool Box.
+    pub const ALL_DROPDOWN: [Self; 4] = [
         Self::Classic3D,
+        Self::ModelingStandard,
         Self::RenderingLookDev,
-        Self::UiRayTracedEffects,
-        Self::NaniteVirtualGeo,
-        Self::WavefrontObjStudio,
         Self::ExpertViewport,
     ];
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Classic3D | Self::ModelingStandard => "Studio Classic",
-            Self::RenderingLookDev => "Rendering / LookDev",
-            Self::UiRayTracedEffects => "UI Optics Lab",
-            Self::NaniteVirtualGeo => "Nanite 100M+ Geo",
-            Self::WavefrontObjStudio => "Wavefront OBJ Studio",
-            Self::ExpertViewport => "Expert Viewport",
+            Self::Classic3D => "Classic",
+            Self::ModelingStandard => "Modeling",
+            Self::RenderingLookDev => "Rendering",
+            Self::ExpertViewport => "Expert",
+            Self::UiRayTracedEffects => "Optical Preview",
+            Self::NaniteVirtualGeo => "Virtual Geometry",
+            Self::WavefrontObjStudio => "Mesh Viewer",
         }
     }
 
     pub fn dropdown_index(self) -> i32 {
         match self {
-            Self::Classic3D | Self::ModelingStandard => 0,
-            Self::RenderingLookDev => 1,
-            Self::UiRayTracedEffects => 2,
-            Self::NaniteVirtualGeo => 3,
-            Self::WavefrontObjStudio => 4,
-            Self::ExpertViewport => 5,
+            Self::Classic3D => 0,
+            Self::ModelingStandard => 1,
+            Self::RenderingLookDev => 2,
+            Self::ExpertViewport => 3,
+            _ => 0,
         }
     }
 
     pub fn from_dropdown_index(idx: i32) -> Self {
         match idx {
-            1 => Self::RenderingLookDev,
-            2 => Self::UiRayTracedEffects,
-            3 => Self::NaniteVirtualGeo,
-            4 => Self::WavefrontObjStudio,
-            5 => Self::ExpertViewport,
+            1 => Self::ModelingStandard,
+            2 => Self::RenderingLookDev,
+            3 => Self::ExpertViewport,
             _ => Self::Classic3D,
         }
     }
@@ -182,21 +179,21 @@ impl StudioDockWorkspace {
             t
         };
 
-        let make_doc = |id: &str, title: &str| {
+        let make_doc = |id: &str, title: &str, can_close: bool| {
             let d = Document::new();
             d.set_id(id.to_owned());
             d.set_title(title.to_owned());
-            d.set_can_close(false);
+            d.set_can_close(can_close);
             d.set_can_float(false);
             d
         };
 
         let tool_outliner = make_tool(DOCK_ID_OUTLINER, "Outliner");
         let tool_modeling_toolkit = make_tool(DOCK_ID_MODELING_TOOLKIT, "Modeling Toolkit");
-        let doc_persp = make_doc(DOCK_ID_VIEWPORT_3D, "persp — ProGPU RT");
-        let doc_uifx = make_doc(DOCK_ID_VIEWPORT_UIFX, "UI Optics");
-        let doc_nanite = make_doc(DOCK_ID_VIEWPORT_NANITE, "Nanite 100M+ Geo");
-        let doc_obj = make_doc(DOCK_ID_VIEWPORT_OBJ, "OBJ — wgpu PBR");
+        let doc_persp = make_doc(DOCK_ID_VIEWPORT_3D, "persp", false);
+        let doc_uifx = make_doc(DOCK_ID_VIEWPORT_UIFX, "Optical Preview", true);
+        let doc_nanite = make_doc(DOCK_ID_VIEWPORT_NANITE, "Virtual Geometry", true);
+        let doc_obj = make_doc(DOCK_ID_VIEWPORT_OBJ, "Mesh Viewer", true);
         let tool_channel_box = make_tool(DOCK_ID_CHANNEL_BOX, "Channel Box");
         let tool_attr_editor = make_tool(DOCK_ID_ATTRIBUTE_EDITOR, "Attribute Editor");
         let tool_render_settings = make_tool(DOCK_ID_RENDER_SETTINGS, "Render Settings");
@@ -216,7 +213,9 @@ impl StudioDockWorkspace {
             ],
         )));
 
-        // Center DocumentDock: 3D Viewport (`persp`) + OBJ + Nanite + UI RT Effects (50.5% width)
+        // Center DocumentDock: Clean single `persp` viewport on startup.
+        // Secondary viewports (`Mesh Viewer`, `Virtual Geometry`, `Optical Preview`) open on demand
+        // when importing a mesh or selecting from `Samples` / `Windows > Viewports`.
         let document_dock = DocumentDock::new();
         document_dock.set_id("ViewportDock".to_owned());
         document_dock.set_proportion(0.505);
@@ -224,12 +223,7 @@ impl StudioDockWorkspace {
         document_dock.set_can_create_document(false);
         document_dock.set_active_dockable(Some(doc_persp.clone()));
         document_dock.set_visible_dockables(Some(
-            factory.create_list::<Option<Rc<dyn IDockable>>>(vec![
-                Some(doc_persp.clone()),
-                Some(doc_obj.clone()),
-                Some(doc_nanite.clone()),
-                Some(doc_uifx.clone()),
-            ]),
+            factory.create_list::<Option<Rc<dyn IDockable>>>(vec![Some(doc_persp.clone())]),
         ));
 
         // Right ToolDock: Channel Box + Attribute Editor + Render Settings (29.0% width -> zero label truncation)
@@ -307,14 +301,23 @@ impl StudioDockWorkspace {
     /// Focus a Studio Workspace preset (activating the matching left/center/right dock tabs).
     pub fn apply_workspace(&self, preset: StudioWorkspacePreset) {
         match preset {
-            StudioWorkspacePreset::Classic3D | StudioWorkspacePreset::ModelingStandard => {
+            StudioWorkspacePreset::Classic3D => {
                 self.left_dock.set_proportion(0.205);
                 self.document_dock.set_proportion(0.505);
                 self.right_dock.set_proportion(0.29);
                 self.left_dock
                     .set_active_dockable(Some(self.tool_outliner.clone()));
-                self.document_dock
-                    .set_active_dockable(Some(self.doc_persp.clone()));
+                self.focus_document(DOCK_ID_VIEWPORT_3D);
+                self.right_dock
+                    .set_active_dockable(Some(self.tool_channel_box.clone()));
+            }
+            StudioWorkspacePreset::ModelingStandard => {
+                self.left_dock.set_proportion(0.205);
+                self.document_dock.set_proportion(0.505);
+                self.right_dock.set_proportion(0.29);
+                self.left_dock
+                    .set_active_dockable(Some(self.tool_modeling_toolkit.clone()));
+                self.focus_document(DOCK_ID_VIEWPORT_3D);
                 self.right_dock
                     .set_active_dockable(Some(self.tool_channel_box.clone()));
             }
@@ -324,8 +327,7 @@ impl StudioDockWorkspace {
                 self.right_dock.set_proportion(0.29);
                 self.left_dock
                     .set_active_dockable(Some(self.tool_outliner.clone()));
-                self.document_dock
-                    .set_active_dockable(Some(self.doc_persp.clone()));
+                self.focus_document(DOCK_ID_VIEWPORT_3D);
                 self.right_dock
                     .set_active_dockable(Some(self.tool_render_settings.clone()));
             }
@@ -335,8 +337,7 @@ impl StudioDockWorkspace {
                 self.right_dock.set_proportion(0.29);
                 self.left_dock
                     .set_active_dockable(Some(self.tool_outliner.clone()));
-                self.document_dock
-                    .set_active_dockable(Some(self.doc_uifx.clone()));
+                self.focus_document(DOCK_ID_VIEWPORT_UIFX);
                 self.right_dock
                     .set_active_dockable(Some(self.tool_attr_editor.clone()));
             }
@@ -346,8 +347,7 @@ impl StudioDockWorkspace {
                 self.right_dock.set_proportion(0.28);
                 self.left_dock
                     .set_active_dockable(Some(self.tool_outliner.clone()));
-                self.document_dock
-                    .set_active_dockable(Some(self.doc_nanite.clone()));
+                self.focus_document(DOCK_ID_VIEWPORT_NANITE);
                 self.right_dock
                     .set_active_dockable(Some(self.tool_attr_editor.clone()));
             }
@@ -357,8 +357,7 @@ impl StudioDockWorkspace {
                 self.right_dock.set_proportion(0.29);
                 self.left_dock
                     .set_active_dockable(Some(self.tool_outliner.clone()));
-                self.document_dock
-                    .set_active_dockable(Some(self.doc_obj.clone()));
+                self.focus_document(DOCK_ID_VIEWPORT_OBJ);
                 self.right_dock
                     .set_active_dockable(Some(self.tool_attr_editor.clone()));
             }
@@ -366,8 +365,7 @@ impl StudioDockWorkspace {
                 self.left_dock.set_proportion(0.14);
                 self.document_dock.set_proportion(0.68);
                 self.right_dock.set_proportion(0.18);
-                self.document_dock
-                    .set_active_dockable(Some(self.doc_persp.clone()));
+                self.focus_document(DOCK_ID_VIEWPORT_3D);
             }
         }
     }
@@ -403,6 +401,13 @@ impl StudioDockWorkspace {
             .unwrap_or_else(|| DOCK_ID_CHANNEL_BOX.to_owned())
     }
 
+    pub fn active_document_id(&self) -> String {
+        self.document_dock
+            .active_dockable()
+            .map(|d| d.id())
+            .unwrap_or_else(|| DOCK_ID_VIEWPORT_3D.to_owned())
+    }
+
     pub fn focus_document(&self, id: &str) {
         let target: Rc<dyn IDockable> = match id {
             DOCK_ID_VIEWPORT_UIFX => self.doc_uifx.clone(),
@@ -410,6 +415,17 @@ impl StudioDockWorkspace {
             DOCK_ID_VIEWPORT_OBJ => self.doc_obj.clone(),
             _ => self.doc_persp.clone(),
         };
+        let target_id = target.id();
+        let already_open = self
+            .document_dock
+            .visible_dockables()
+            .is_some_and(|list| list.to_vec().iter().flatten().any(|d| d.id() == target_id));
+        if !already_open {
+            self.factory.add_dockable(
+                Some(self.document_dock.clone() as Rc<dyn IDock>),
+                Some(target.clone()),
+            );
+        }
         self.document_dock.set_active_dockable(Some(target));
     }
 

@@ -493,7 +493,7 @@ impl StudioHeaderBars {
         add_menu_item(
             &m_file,
             menu_leaf_item(
-                "Import Wavefront OBJ (.obj)...",
+                "Import Mesh (.obj)...",
                 None,
                 fs,
                 StudioRibbonCommand::ImportObjFileDialog,
@@ -808,10 +808,11 @@ impl StudioHeaderBars {
             ),
         );
         add_menu_sep(&m_windows);
+        let m_viewports = menu_submenu("Viewports", fs);
         add_menu_item(
-            &m_windows,
+            &m_viewports,
             menu_leaf_item(
-                "3D Viewport (persp)",
+                "Perspective (persp)",
                 None,
                 fs,
                 StudioRibbonCommand::FocusViewportDoc(DOCK_ID_VIEWPORT_3D.to_owned()),
@@ -819,9 +820,9 @@ impl StudioHeaderBars {
             ),
         );
         add_menu_item(
-            &m_windows,
+            &m_viewports,
             menu_leaf_item(
-                "Wavefront OBJ (wgpu PBR)",
+                "Mesh Viewer",
                 None,
                 fs,
                 StudioRibbonCommand::FocusViewportDoc(DOCK_ID_VIEWPORT_OBJ.to_owned()),
@@ -829,9 +830,9 @@ impl StudioHeaderBars {
             ),
         );
         add_menu_item(
-            &m_windows,
+            &m_viewports,
             menu_leaf_item(
-                "Nanite 100M+ Virtual Geometry",
+                "Virtual Geometry",
                 None,
                 fs,
                 StudioRibbonCommand::FocusViewportDoc(DOCK_ID_VIEWPORT_NANITE.to_owned()),
@@ -839,16 +840,16 @@ impl StudioHeaderBars {
             ),
         );
         add_menu_item(
-            &m_windows,
+            &m_viewports,
             menu_leaf_item(
-                "UI Optics Viewport",
+                "Optical Preview",
                 None,
                 fs,
                 StudioRibbonCommand::FocusViewportDoc(DOCK_ID_VIEWPORT_UIFX.to_owned()),
                 &dispatch,
             ),
         );
-        add_menu_sep(&m_windows);
+        add_menu_item(&m_windows, m_viewports);
         let m_workspaces = menu_submenu("Workspaces", fs);
         for ws in StudioWorkspacePreset::ALL_DROPDOWN {
             add_menu_item(
@@ -969,10 +970,10 @@ impl StudioHeaderBars {
         add_menu_item(&m_render, mi_ipr.clone());
         add_menu_item(&m_render, mi_pause.clone());
         add_menu_sep(&m_render);
-        let m_tier = menu_submenu("Ray Tracing Tier", fs);
+        let m_tier = menu_submenu("Backend Tier", fs);
         let mut mi_tiers = Vec::new();
         for (lbl, pref) in [
-            ("Auto Best", RayTracingBackendPreference::Auto),
+            ("Auto (Best)", RayTracingBackendPreference::Auto),
             (
                 "Hardware RT Pipeline",
                 RayTracingBackendPreference::HardwarePipeline,
@@ -998,7 +999,7 @@ impl StudioHeaderBars {
         }
         add_menu_item(&m_render, m_tier);
         add_menu_sep(&m_render);
-        let m_nanite_vis = menu_submenu("Nanite View Mode", fs);
+        let m_nanite_vis = menu_submenu("Virtual Geometry Shading", fs);
         for mode in NaniteVisualizationMode::ALL {
             add_menu_item(
                 &m_nanite_vis,
@@ -1012,11 +1013,11 @@ impl StudioHeaderBars {
             );
         }
         add_menu_item(&m_render, m_nanite_vis);
-        let m_obj_pipe = menu_submenu("Wavefront OBJ Pipeline", fs);
+        let m_obj_pipe = menu_submenu("Mesh Pipeline", fs);
         add_menu_item(
             &m_obj_pipe,
             menu_leaf_item(
-                "Import .OBJ / .MTL File...",
+                "Import Mesh (.obj)...",
                 None,
                 fs,
                 StudioRibbonCommand::ImportObjFileDialog,
@@ -1040,7 +1041,7 @@ impl StudioHeaderBars {
         add_menu_item(
             &m_obj_pipe,
             menu_leaf_item(
-                "Send Active OBJ to Ray Tracer",
+                "Send Active Mesh to Scene",
                 None,
                 fs,
                 StudioRibbonCommand::SendObjToRayTracer,
@@ -1050,7 +1051,7 @@ impl StudioHeaderBars {
         add_menu_item(
             &m_obj_pipe,
             menu_leaf_item(
-                "Send Active OBJ to Nanite (64x)",
+                "Build Virtual Geometry (64x)",
                 None,
                 fs,
                 StudioRibbonCommand::SendObjToNanite(8),
@@ -1071,11 +1072,11 @@ impl StudioHeaderBars {
         );
 
         // =====================================================================
-        // SAMPLES (Dedicated unified top-level menu for all built-in showcase scenes)
+        // SAMPLES (Dedicated unified top-level menu for all built-in showcase assets)
         // =====================================================================
         let m_samples = menu_bar_item("Samples", fs);
 
-        let m_rt_scenes = menu_submenu("3D Ray-Traced Scenes", fs);
+        let m_rt_scenes = menu_submenu("3D Scenes", fs);
         let mut mi_rt_scenes = Vec::new();
         for preset in StudioPresetScene::ALL {
             let mi = menu_radio_item(
@@ -1092,7 +1093,7 @@ impl StudioHeaderBars {
         }
         add_menu_item(&m_samples, m_rt_scenes);
 
-        let m_obj_samples = menu_submenu("Wavefront OBJ / MTL Assets", fs);
+        let m_obj_samples = menu_submenu("Mesh Assets (OBJ)", fs);
         let mut mi_obj_samples = Vec::new();
         for preset in ObjSamplePreset::ALL {
             let mi = menu_radio_item(
@@ -1109,7 +1110,7 @@ impl StudioHeaderBars {
         }
         add_menu_item(&m_samples, m_obj_samples);
 
-        let m_nanite_samples = menu_submenu("Nanite 100M+ Virtual Geometry", fs);
+        let m_nanite_samples = menu_submenu("Virtualized Geometry", fs);
         let mut mi_nanite_scenes = Vec::new();
         for preset in NanitePresetScene::ALL {
             let mi = menu_radio_item(
@@ -1126,7 +1127,7 @@ impl StudioHeaderBars {
         }
         add_menu_item(&m_samples, m_nanite_samples);
 
-        let m_uifx_samples = menu_submenu("UI Ray-Traced Effects", fs);
+        let m_uifx_samples = menu_submenu("Optical Shaders", fs);
         let mut mi_uifx_modes = Vec::new();
         for mode in UiRayTracingEffectMode::ALL {
             let mi = menu_radio_item(
@@ -1147,7 +1148,7 @@ impl StudioHeaderBars {
         add_menu_item(
             &m_samples,
             menu_leaf_item(
-                "Import Custom .OBJ / .MTL...",
+                "Import Custom Mesh (.obj)...",
                 None,
                 fs,
                 StudioRibbonCommand::ImportObjFileDialog,
@@ -1160,7 +1161,7 @@ impl StudioHeaderBars {
         add_menu_item(
             &m_help,
             menu_leaf_item(
-                "Script Command Line Reference",
+                "Script Command Reference",
                 None,
                 fs,
                 StudioRibbonCommand::ShowHelp,
@@ -1170,7 +1171,7 @@ impl StudioHeaderBars {
         add_menu_item(
             &m_help,
             menu_leaf_item(
-                "ProGPU 3-Way RT Capabilities",
+                "Hardware Capabilities",
                 None,
                 fs,
                 StudioRibbonCommand::FocusRightDock(DOCK_ID_RENDER_SETTINGS.to_owned()),
@@ -1205,19 +1206,9 @@ impl StudioHeaderBars {
 
         let left_strip = h_strip(3.0);
 
-        // Menu Set Selector ComboBox (matches the 6 streamlined DCC shelves 1:1)
-        let menu_set_combo = studio_combo_box(
-            &[
-                "Modeling",
-                "Shading",
-                "Rendering",
-                "Nanite 100M+",
-                "Wavefront OBJ",
-                "UI Optics",
-            ],
-            0,
-            160.0,
-        );
+        // Menu Set Selector ComboBox (matches the 4 production DCC shelves 1:1)
+        let menu_set_combo =
+            studio_combo_box(&["Modeling", "Shading", "Rendering", "Geometry"], 0, 136.0);
         {
             let cb = dispatch.clone();
             let sync = syncing.clone();
@@ -1390,18 +1381,8 @@ impl StudioHeaderBars {
             FontWeight::Normal,
             STUDIO_TEXT_SECONDARY,
         ));
-        let workspace_combo = studio_combo_box(
-            &[
-                "Studio Classic",
-                "Rendering / LookDev",
-                "UI Optics Lab",
-                "Nanite 100M+ Geo",
-                "Wavefront OBJ Studio",
-                "Expert Viewport",
-            ],
-            0,
-            196.0,
-        );
+        let workspace_combo =
+            studio_combo_box(&["Classic", "Modeling", "Rendering", "Expert"], 0, 140.0);
         {
             let cb = dispatch.clone();
             let sync = syncing.clone();

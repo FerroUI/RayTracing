@@ -202,7 +202,7 @@ impl OutlinerPanel {
 
         // 2. Search filter bar
         let filter_box = TextBox::new();
-        filter_box.set_placeholder_text(Some("Filter DAG nodes..."));
+        filter_box.set_placeholder_text(Some("Search..."));
         filter_box.set_font_size(10.5);
         filter_box.set_min_height(22.0);
         filter_box.set_height(22.0);
