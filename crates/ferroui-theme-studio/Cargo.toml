@@ -12,5 +12,5 @@ ferroui-themes-winui = { workspace = true }
 ferroui-controls-treedatagrid = { workspace = true }
 ferrodock-ferro = { workspace = true }
 ferrodock-ferro-themes-fluent = { workspace = true }
-ferroribbon = { workspace = true }
+ferroribbon = { path = "../../FerroUI/components/FerroRibbon/src/FerroRibbon", default-features = false }
 ferroribbon-core = { workspace = true }
