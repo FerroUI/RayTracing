@@ -14,7 +14,7 @@ ferrodock-ferro = { workspace = true }
 ferrodock-model = { workspace = true }
 ferrodock-model-reactiveui = { workspace = true }
 ferrodock-model-reactiveui-ferro = { workspace = true }
-ferroribbon = { workspace = true }
+ferroribbon = { path = "../../FerroUI/components/FerroRibbon/src/FerroRibbon", default-features = false }
 ferroribbon-core = { workspace = true }
 ferroui-theme-studio = { workspace = true }
 ferroui-obj = { workspace = true }
